@@ -60,6 +60,11 @@ EASYPAY_METHODS_MAP = dict(
 """ Map that associates the internal string based payment
 method with the Easypay's one """
 
+OMNI_TIMEOUT = 600
+""" The time (in seconds) after which the lock of an import of
+an order into Omni is considered stale (eg: as the process that
+held it was killed) and may be taken by another import """
+
 
 class Order(bundle.Bundle):
     STATUS_S = dict(
@@ -168,6 +173,35 @@ class Order(bundle.Bundle):
         have been decrement according to current order's lines""",
     )
 
+    omni_pending = appier.field(
+        type=bool,
+        index="hashed",
+        initial=False,
+        safe=True,
+        observations="""If the order is waiting to be imported into
+        Omni by the Omni bot, set when the order is paid with the
+        automatic import enabled and unset once it's imported, it's
+        canceled, it's no longer paid or its import is given up""",
+    )
+
+    omni_attempts = appier.field(
+        type=int,
+        initial=0,
+        safe=True,
+        observations="""The number of failed attempts of the Omni bot
+        to import the order into Omni, its automatic import being
+        given up once the maximum number of attempts is reached""",
+    )
+
+    omni_lock = appier.field(
+        type=float,
+        initial=0.0,
+        safe=True,
+        observations="""The time at which the running import of the
+        order into Omni locked it (zero while no import runs), so
+        that a single import of the order runs at a time""",
+    )
+
     lines = appier.field(type=appier.references("OrderLine", name="id"), eager=True)
 
     vouchers = appier.field(type=appier.references("Voucher", name="id"), eager=True)
@@ -215,6 +249,19 @@ class Order(bundle.Bundle):
     @classmethod
     def is_snapshot(cls):
         return True
+
+    @classmethod
+    def get_omni_threshold(cls, api):
+        # retrieves the configuration of Omni (granted to the admins only)
+        # and the invoice threshold among its settings, none when it's empty
+        # (or unknown), meaning that the money sale slip is always issued
+        configuration = api.get_configuration()
+        for setting in configuration["settings"]:
+            if not setting["key"] == "invoice-threshold":
+                continue
+            value = setting["value"]
+            return commons.Decimal(value) if value else None
+        return None
 
     @classmethod
     @appier.link(
@@ -548,6 +595,15 @@ class Order(bundle.Bundle):
         key = payment["key"]
         order = cls.get(key=key, raise_e=False)
         order.cancel_s(notify=True)
+
+    @classmethod
+    def _is_mongo(cls):
+        # verifies if the data source in use is MongoDB, the only engine for
+        # which the atomic operations of the Omni imports (their lock and
+        # targeted writes) are implemented, the other engines (eg: TinyDB)
+        # using basic implementations through the model API
+        adapter = appier.get_adapter()
+        return isinstance(adapter, appier.MongoAdapter)
 
     def pre_validate(self):
         bundle.Bundle.pre_validate(self)
@@ -979,6 +1035,12 @@ class Order(bundle.Bundle):
         appier.verify(self.account.username == account.username)
         appier.verify(self.account.email == account.email)
 
+    def verify_store_account(self, account):
+        appier.verify(not account == None)
+        appier.verify(not account.store == None)
+        appier.verify(not self.store == None)
+        appier.verify(self.store.id == account.store.id)
+
     def verify_store(self):
         """
         Verifies that the store associated with the order contains
@@ -1023,6 +1085,15 @@ class Order(bundle.Bundle):
         self.status = "paid"
         self.paid = True
         self.date = time.time()
+
+        # marks the order to be imported into Omni by the Omni bot in case
+        # the automatic import is enabled and the order was never imported,
+        # so that only the orders paid from then on are imported
+        auto_import = appier.conf("OMNI_BOT_IMPORT", False, cast=bool)
+        if auto_import and not self.meta.get("omni_timestamp", None):
+            self.omni_pending = True
+            self.omni_attempts = 0
+
         self.set_reference_f_s()
         self.decrement_inventory_s()
         self.save()
@@ -1031,6 +1102,7 @@ class Order(bundle.Bundle):
     def unmark_paid_s(self):
         self.status = "waiting_payment"
         self.paid = False
+        self.omni_pending = False
         self.increment_inventory_s()
         self.save()
 
@@ -1056,6 +1128,7 @@ class Order(bundle.Bundle):
     def mark_canceled_s(self):
         self.verify_canceled()
         self.status = "canceled"
+        self.omni_pending = False
         self.save()
 
     @appier.operation(name="Mark Completed")
@@ -1184,302 +1257,48 @@ class Order(bundle.Bundle):
         level=2,
     )
     def import_omni_s(
-        self, invoice=False, strict=True, sync_prices=True, use_discount=True
+        self,
+        invoice=False,
+        strict=True,
+        sync_prices=True,
+        use_discount=True,
+        threshold=None,
+        read_threshold=True,
     ):
-        api = self.owner.get_omni_api()
-        appier.verify(self.paid, message="Order is not yet paid")
-
-        # verifies if the current order is already "marked" with the
-        # Omni import timestamp, if that's the case and the strict mode
-        # is enabled then an operation error is raised
-        omni_timestamp = self.meta.get("omni_timestamp", None)
-        if strict and omni_timestamp:
-            raise appier.OperationalError(message="Order already imported in Omni")
-
-        # retrieves via configuration the store from which the
-        # sale is going to be performed (affects inventory)
-        store_id = appier.conf("OMNI_BOT_STORE", None, cast=int)
-
-        # gather using configuration the object ID of the services
-        # that represents the presence of the shipping and gift wrap
-        shipping_id = appier.conf("OMNI_BOT_SHIPPING", None, cast=int)
-        gift_wrap_id = appier.conf("OMNI_BOT_GIFT_WRAP", None, cast=int)
-
-        # builds the "unique" description of the order from which
-        # a duplicates are going to be avoided by explicit checking
-        description = "budy:order:%s" % self.reference
-        orders = api.list_sales(
-            number_records=1, **{"filters[]": ["description:equals:%s" % description]}
-        )
-        if strict and orders:
-            raise appier.OperationalError(
-                message="Duplicated order '%s' in Omni" % description
-            )
-
-        # tries to obtain at least one of the customers that match
-        # the email associated with the order in Omni's data source
-        # in case a match then this customer is going to be used as
-        # the owner of the sale otherwise a fallback must be performed
-        customers = (
-            api.list_customers(
-                number_records=1,
-                **{
-                    "filters[]": [
-                        "primary_contact_information.email:equals:%s" % self.email
-                    ]
-                }
-            )
-            if self.email
-            else []
-        )
-
-        if customers:
-            # "gathers" the first customer of the sequence as the
-            # existing customer so that it's contents can be explored
-            existing = customers[0]
-
-            # must edit the existing customer information to update
-            # its VAT number with the new one, this way a possible
-            # invoice for the new sale will be "printed" with the
-            # expected new VAT number
-            if (
-                self.billing_address.vat_number
-                and not existing["tax_number"] == self.billing_address.vat_number
-            ):
-                api.update_person(
-                    existing["object_id"],
-                    dict(
-                        customer_person=dict(tax_number=self.billing_address.vat_number)
-                    ),
-                )
-
-            # sets the customer as an existing one by referencing its
-            # object ID and marking parameters as existing
-            customer = dict(
-                object_id=existing["object_id"], _parameters=dict(type="existing")
-            )
-        elif self.account and self.billing_address and self.email:
-            # determines if the account name was auto generated, probably
-            # due to a social login driven account creation workflow and
-            # for those situations the naming coming from the billing address
-            # is going to be used instead of the typical name in the account
-            auto_generated = self.account.first_name == self.email
-            if auto_generated:
-                name = self.billing_address.first_name
-                surname = self.billing_address.last_name
-            else:
-                name = self.account.first_name
-                surname = self.account.last_name
-
-            # creates the customer structure, populating most of the fields
-            # from the appropriate data sources related with the order and
-            # the associated account information
-            customer = dict(
-                name=name,
-                surname=surname,
-                gender=GENDERS_MAP.get(self.account.gender, None),
-                birth_date=self.account.birth_date,
-                primary_contact_information=dict(
-                    phone_number=self.billing_address.phone_number, email=self.email
-                ),
-                primary_address=dict(
-                    street_name=self.billing_address.address,
-                    zip_code=self.billing_address.postal_code,
-                    zip_code_name=self.billing_address.city,
-                    country=COUNTRIES_MAP.get(self.billing_address.country, None),
-                ),
-                tax_number=self.billing_address.vat_number,
-                observations="created by Budy",
-                _parameters=dict(type="new"),
-            )
-        else:
-            customer = dict(_parameters=dict(type="anonymous"))
-
-        # allocates space for both the list that will contain the
-        # complete set of sales lines and to the map that will associate
-        # the object ID of the merchandise and the associated line,
-        # using this map it's possible to merge multiple lines
-        sale_lines = []
-        sale_lines_m = dict()
-
-        # constructs the complete set of sale lines for the
-        # Omni sale taking into consideration to object ID
-        # of the stored product (assumes Omni imported product)
-        for line in self.lines:
-            # makes sure that the object ID is present in the merchandise
-            # if there's no ID then that's a sign of an Omni import related
-            # issue and an exception should be raised
-            appier.verify(
-                "object_id" in line.merchandise.meta,
-                message="Product was not imported from Omni, no object ID",
-            )
-
-            # obtains the object ID of the product that identifies
-            # the current line, it's important to keep in mind that
-            # Omni does not allow multiple sale lines for the same
-            # merchandise object ID
-            line_object_id = line.merchandise.meta["object_id"]
-
-            # checks if a sale line for the same merchandise has already
-            # been created and if that's the case takes action (merge)
-            if line_object_id in sale_lines_m:
-                # re-uses the already existing sale line updating its
-                # quantity and merging the meta attributes
-                sale_line = sale_lines_m[line_object_id]
-                sale_line["quantity"] += line.quantity
-                if line.attributes:
-                    metadata = sale_line.get("metadata", {})
-                    try:
-                        attributes = json.loads(line.attributes)
-                    except ValueError:
-                        attributes = dict()
-                    except TypeError:
-                        attributes = dict()
-
-                    def merger(first, second, separator=" | "):
-                        if appier.legacy.is_string(first) and appier.legacy.is_string(
-                            second
-                        ):
-                            return "%s%s%s" % (first, separator, second)
-                        return second
-
-                    sale_line["metadata"] = appier.dict_merge(
-                        metadata, attributes, recursive=True, callback=merger
-                    )
-            else:
-                # creates the standard sale line structure for the sale line using
-                # merchandise object ID (from Omni) and the associated quantity
-                sale_line = dict(
-                    merchandise=dict(object_id=line_object_id), quantity=line.quantity
-                )
-                if line.attributes:
-                    try:
-                        attributes = json.loads(line.attributes)
-                    except ValueError:
-                        attributes = dict()
-                    except TypeError:
-                        attributes = dict()
-                    sale_line["metadata"] = attributes
-                sale_lines.append(sale_line)
-                sale_lines_m[line_object_id] = sale_line
-
-            # in case the sync prices flag is set then the price
-            # value of the sale line must be cross-checked against
-            # the Omni price to see if it's properly synced, in case
-            # it's not then a price update operation must be performed
-            # in Omni to update it accordingly allowing a proper sale
-            # to be performed latter at Omni
-            if sync_prices:
-                store_merchandise = api.list_store_merchandise(
-                    store_id,
-                    **{
-                        "filters[]": [
-                            "object_id:equals:%d" % line.merchandise.meta["object_id"]
-                        ]
-                    }
-                )
-
-                appier.verify(
-                    len(store_merchandise) > 0,
-                    message="Inventory line not found in Omni",
-                )
-                store_merchandise = store_merchandise[0]
-
-                appier.verify(
-                    line.price <= store_merchandise["retail_price"],
-                    message="Trying to sell item at higher value",
-                )
-
-                # verifies if the price for which we're trying to sell the
-                # product is different than the one store in Omni, and if
-                # that's the case takes measures to make it compatible
-                is_different = not store_merchandise["retail_price"] == line.price
-                if is_different:
-                    # in case the discount based approach is used then the sale
-                    # line is changed to reflect the delta between the price stored
-                    # in Omni and the price for which we're trying to sell the product
-                    if use_discount:
-                        sale_line["unit_discount_vat"] = (
-                            store_merchandise["retail_price"] - line.price
-                        )
-
-                    # otherwise other strategy is used where the price of the product
-                    # is effectively changed for the store in question (e-commerce store)
-                    else:
-                        api.prices_merchandise(
-                            [
-                                dict(
-                                    object_id=line.merchandise.meta["object_id"],
-                                    retail_price=line.price,
-                                    functional_units=[store_id],
-                                )
-                            ]
-                        )
-
-        if self.shipping_cost > 0.0 and shipping_id:
-            sale_line = dict(merchandise=dict(object_id=shipping_id), quantity=1)
-            sale_lines.append(sale_line)
-
-        if self.gift_wrap and gift_wrap_id:
-            sale_line = dict(merchandise=dict(object_id=gift_wrap_id), quantity=1)
-            sale_lines.append(sale_line)
-
-        primary_payment = dict(
-            payment_lines=[
-                dict(
-                    payment_method=dict(_class="CardPayment"),
-                    amount=dict(value=self.payable),
-                )
-            ]
-        )
-        transaction = dict(
-            description=description,
-            sale_lines=sale_lines,
-            primary_payment=primary_payment,
-        )
-        if store_id:
-            transaction["owner"] = dict(object_id=store_id)
-        if self.discount:
-            transaction["discount_vat"] = self.discount
-            transaction["global_discount_vat"] = self.discount
-
-        payload = dict(transaction=transaction, customer=customer)
-
+        # locks the order for its import into Omni, so that a single import
+        # of it runs at a time (eg: one by the Omni bot and one by hand),
+        # releasing the lock whatever the result of the import
+        self._lock_omni()
         try:
-            sale = api.create_sale(payload)
-        except Exception as exception:
-            if hasattr(exception, "error"):
-                self.logger.warn(str(exception.error._data))
-            raise
-
-        # in case an invoice was requested then a proper money sale
-        # slip must be generated for the target sale
-        if invoice:
-            # verifies that the current order is "invoiceable" so that
-            # no inconsistent information is going to be "created"
-            if strict:
-                self.verify_invoiced()
-
-            # issues the money sale slip in the Omni system, this is
-            # an expensive server-to-server operation
-            api.issue_money_sale_slip_sale(
-                sale["object_id"], metadata=dict(notes=self._build_notes())
+            self._import_omni(
+                invoice=invoice,
+                strict=strict,
+                sync_prices=sync_prices,
+                use_discount=use_discount,
+                threshold=threshold,
+                read_threshold=read_threshold,
             )
+        finally:
+            self._unlock_omni()
 
-            # "marks" the current order as invoiced, properly avoiding
-            # any duplicated invoicing operations
-            self.status = "invoiced"
+    def fail_omni_s(self, attempts):
+        """
+        Registers a failed automatic import of the order into Omni, the
+        order remaining paid, giving up on its automatic import once the
+        provided maximum number of attempts is reached, so that it's then
+        imported by hand.
 
-        # updates the complete set of metadata related with the Omni
-        # import operation so that the order is properly "marked" and
-        # the linking can be properly "explorer"
-        self.meta.update(
-            omni_timestamp=time.time(),
-            omni_sale=sale["object_id"],
-            omni_sale_identifier=sale["identifier"],
-            omni_url=api.base_url + "omni_sam/sales/%s" % sale["object_id"],
-        )
-        self.save()
+        :type attempts: int
+        :param attempts: The maximum number of attempts to import the
+        order into Omni, before its automatic import is given up.
+        :rtype: bool
+        :return: If the automatic import of the order was given up.
+        """
+
+        omni_attempts = (self.omni_attempts or 0) + 1
+        omni_pending = omni_attempts < attempts
+        self._set_fields(omni_attempts=omni_attempts, omni_pending=omni_pending)
+        return not omni_pending
 
     @appier.operation(
         name="Import Seeplus",
@@ -2255,3 +2074,423 @@ class Order(bundle.Bundle):
                 )
         notes = "\n".join(notes_l)
         return notes
+
+    def _import_omni(
+        self,
+        invoice=False,
+        strict=True,
+        sync_prices=True,
+        use_discount=True,
+        threshold=None,
+        read_threshold=True,
+    ):
+        api = self.owner.get_omni_api()
+        appier.verify(self.paid, message="Order is not yet paid")
+
+        # verifies if the current order is already "marked" with the
+        # Omni import timestamp, if that's the case and the strict mode
+        # is enabled then an operation error is raised
+        omni_timestamp = self.meta.get("omni_timestamp", None)
+        if strict and omni_timestamp:
+            raise appier.OperationalError(message="Order already imported in Omni")
+
+        # verifies that the current order is "invoiceable" before the sale
+        # is created in Omni, so that a refused order leaves no sale behind
+        # (that would be refused as a duplicate by any later import)
+        if invoice and strict:
+            self.verify_invoiced()
+
+        # resumes an import whose sale was already created in Omni (and
+        # linked to the order) but that didn't finish (eg: as Omni failed to
+        # issue its document), finishing it on that sale instead of failing
+        # as a duplicate, otherwise creates the sale of the order in Omni
+        sale_id = self.meta.get("omni_sale", None)
+        if sale_id and not omni_timestamp:
+            sale = api.get_sale(sale_id)
+        else:
+            sale = self._create_omni_sale(
+                api, strict=strict, sync_prices=sync_prices, use_discount=use_discount
+            )
+
+        # in case an invoice was requested then a proper fiscal document
+        # must be generated for the target sale
+        if invoice:
+            # reads the invoice threshold of Omni (as its POS issues the
+            # invoice above it) in case none was provided, so that an import
+            # by hand issues the same document as the automatic one
+            if read_threshold and threshold == None:
+                threshold = self.__class__.get_omni_threshold(api)
+
+            # issues the invoice in case the total of the sale is above the
+            # invoice threshold of Omni (as its POS does) and the money sale
+            # slip otherwise (always with no threshold), unless the sale has
+            # a document already (a resumed import that issued it), this is
+            # an expensive server-to-server operation
+            documents = (sale.get("invoice", None), sale.get("money_sale_slip", None))
+            if not any(documents):
+                total = sale.get("price_vat", None)
+                total = self.payable if total == None else total
+                metadata = dict(notes=self._build_notes())
+                if not threshold == None and total > threshold:
+                    api.issue_invoice_sale(sale["object_id"], metadata=metadata)
+                else:
+                    api.issue_money_sale_slip_sale(sale["object_id"], metadata=metadata)
+
+        # updates the complete set of metadata related with the Omni
+        # import operation so that the order is properly "marked" and
+        # the linking can be properly "explorer", "marking" the order as
+        # invoiced (avoiding any duplicated invoicing operations) and no
+        # longer waiting to be imported (eg: imported by hand), with a
+        # targeted update so that no change made to the order while it
+        # was being imported is overwritten (eg: by an admin)
+        meta = dict(self.meta)
+        meta.update(
+            omni_timestamp=time.time(),
+            omni_sale=sale["object_id"],
+            omni_sale_identifier=sale["identifier"],
+            omni_url=api.base_url + "omni_sam/sales/%s" % sale["object_id"],
+        )
+        values = dict(meta=meta, omni_pending=False)
+        if invoice:
+            values["status"] = "invoiced"
+        self._set_fields(**values)
+
+    def _create_omni_sale(self, api, strict=True, sync_prices=True, use_discount=True):
+        # retrieves via configuration the store from which the
+        # sale is going to be performed (affects inventory)
+        store_id = appier.conf("OMNI_BOT_STORE", None, cast=int)
+
+        # gather using configuration the object ID of the services
+        # that represents the presence of the shipping and gift wrap
+        shipping_id = appier.conf("OMNI_BOT_SHIPPING", None, cast=int)
+        gift_wrap_id = appier.conf("OMNI_BOT_GIFT_WRAP", None, cast=int)
+
+        # builds the "unique" description of the order from which
+        # a duplicates are going to be avoided by explicit checking
+        description = "budy:order:%s" % self.reference
+        orders = api.list_sales(
+            number_records=1, **{"filters[]": ["description:equals:%s" % description]}
+        )
+        if strict and orders:
+            raise appier.OperationalError(
+                message="Duplicated order '%s' in Omni" % description
+            )
+
+        # tries to obtain at least one of the customers that match
+        # the email associated with the order in Omni's data source
+        # in case a match then this customer is going to be used as
+        # the owner of the sale otherwise a fallback must be performed
+        customers = (
+            api.list_customers(
+                number_records=1,
+                **{
+                    "filters[]": [
+                        "primary_contact_information.email:equals:%s" % self.email
+                    ]
+                }
+            )
+            if self.email
+            else []
+        )
+
+        if customers:
+            # "gathers" the first customer of the sequence as the
+            # existing customer so that it's contents can be explored
+            existing = customers[0]
+
+            # must edit the existing customer information to update
+            # its VAT number with the new one, this way a possible
+            # invoice for the new sale will be "printed" with the
+            # expected new VAT number
+            if (
+                self.billing_address.vat_number
+                and not existing["tax_number"] == self.billing_address.vat_number
+            ):
+                api.update_person(
+                    existing["object_id"],
+                    dict(
+                        customer_person=dict(tax_number=self.billing_address.vat_number)
+                    ),
+                )
+
+            # sets the customer as an existing one by referencing its
+            # object ID and marking parameters as existing
+            customer = dict(
+                object_id=existing["object_id"], _parameters=dict(type="existing")
+            )
+        elif self.account and self.billing_address and self.email:
+            # determines if the account name was auto generated, probably
+            # due to a social login driven account creation workflow and
+            # for those situations the naming coming from the billing address
+            # is going to be used instead of the typical name in the account
+            auto_generated = self.account.first_name == self.email
+            if auto_generated:
+                name = self.billing_address.first_name
+                surname = self.billing_address.last_name
+            else:
+                name = self.account.first_name
+                surname = self.account.last_name
+
+            # creates the customer structure, populating most of the fields
+            # from the appropriate data sources related with the order and
+            # the associated account information
+            customer = dict(
+                name=name,
+                surname=surname,
+                gender=GENDERS_MAP.get(self.account.gender, None),
+                birth_date=self.account.birth_date,
+                primary_contact_information=dict(
+                    phone_number=self.billing_address.phone_number, email=self.email
+                ),
+                primary_address=dict(
+                    street_name=self.billing_address.address,
+                    zip_code=self.billing_address.postal_code,
+                    zip_code_name=self.billing_address.city,
+                    country=COUNTRIES_MAP.get(self.billing_address.country, None),
+                ),
+                tax_number=self.billing_address.vat_number,
+                observations="created by Budy",
+                _parameters=dict(type="new"),
+            )
+        else:
+            customer = dict(_parameters=dict(type="anonymous"))
+
+        # allocates space for both the list that will contain the
+        # complete set of sales lines and to the map that will associate
+        # the object ID of the merchandise and the associated line,
+        # using this map it's possible to merge multiple lines
+        sale_lines = []
+        sale_lines_m = dict()
+
+        # constructs the complete set of sale lines for the
+        # Omni sale taking into consideration to object ID
+        # of the stored product (assumes Omni imported product)
+        for line in self.lines:
+            # makes sure that the object ID is present in the merchandise
+            # if there's no ID then that's a sign of an Omni import related
+            # issue and an exception should be raised
+            appier.verify(
+                "object_id" in line.merchandise.meta,
+                message="Product was not imported from Omni, no object ID",
+            )
+
+            # obtains the object ID of the product that identifies
+            # the current line, it's important to keep in mind that
+            # Omni does not allow multiple sale lines for the same
+            # merchandise object ID
+            line_object_id = line.merchandise.meta["object_id"]
+
+            # checks if a sale line for the same merchandise has already
+            # been created and if that's the case takes action (merge)
+            if line_object_id in sale_lines_m:
+                # re-uses the already existing sale line updating its
+                # quantity and merging the meta attributes
+                sale_line = sale_lines_m[line_object_id]
+                sale_line["quantity"] += line.quantity
+                if line.attributes:
+                    metadata = sale_line.get("metadata", {})
+                    try:
+                        attributes = json.loads(line.attributes)
+                    except ValueError:
+                        attributes = dict()
+                    except TypeError:
+                        attributes = dict()
+
+                    def merger(first, second, separator=" | "):
+                        if appier.legacy.is_string(first) and appier.legacy.is_string(
+                            second
+                        ):
+                            return "%s%s%s" % (first, separator, second)
+                        return second
+
+                    sale_line["metadata"] = appier.dict_merge(
+                        metadata, attributes, recursive=True, callback=merger
+                    )
+            else:
+                # creates the standard sale line structure for the sale line using
+                # merchandise object ID (from Omni) and the associated quantity
+                sale_line = dict(
+                    merchandise=dict(object_id=line_object_id), quantity=line.quantity
+                )
+                if line.attributes:
+                    try:
+                        attributes = json.loads(line.attributes)
+                    except ValueError:
+                        attributes = dict()
+                    except TypeError:
+                        attributes = dict()
+                    sale_line["metadata"] = attributes
+                sale_lines.append(sale_line)
+                sale_lines_m[line_object_id] = sale_line
+
+            # in case the sync prices flag is set then the price
+            # value of the sale line must be cross-checked against
+            # the Omni price to see if it's properly synced, in case
+            # it's not then a price update operation must be performed
+            # in Omni to update it accordingly allowing a proper sale
+            # to be performed latter at Omni
+            if sync_prices:
+                store_merchandise = api.list_store_merchandise(
+                    store_id,
+                    **{
+                        "filters[]": [
+                            "object_id:equals:%d" % line.merchandise.meta["object_id"]
+                        ]
+                    }
+                )
+
+                appier.verify(
+                    len(store_merchandise) > 0,
+                    message="Inventory line not found in Omni",
+                )
+                store_merchandise = store_merchandise[0]
+
+                appier.verify(
+                    line.price <= store_merchandise["retail_price"],
+                    message="Trying to sell item at higher value",
+                )
+
+                # verifies if the price for which we're trying to sell the
+                # product is different than the one store in Omni, and if
+                # that's the case takes measures to make it compatible
+                is_different = not store_merchandise["retail_price"] == line.price
+                if is_different:
+                    # in case the discount based approach is used then the sale
+                    # line is changed to reflect the delta between the price stored
+                    # in Omni and the price for which we're trying to sell the product
+                    if use_discount:
+                        sale_line["unit_discount_vat"] = (
+                            store_merchandise["retail_price"] - line.price
+                        )
+
+                    # otherwise other strategy is used where the price of the product
+                    # is effectively changed for the store in question (e-commerce store)
+                    else:
+                        api.prices_merchandise(
+                            [
+                                dict(
+                                    object_id=line.merchandise.meta["object_id"],
+                                    retail_price=line.price,
+                                    functional_units=[store_id],
+                                )
+                            ]
+                        )
+
+        if self.shipping_cost > 0.0 and shipping_id:
+            sale_line = dict(merchandise=dict(object_id=shipping_id), quantity=1)
+            sale_lines.append(sale_line)
+
+        if self.gift_wrap and gift_wrap_id:
+            sale_line = dict(merchandise=dict(object_id=gift_wrap_id), quantity=1)
+            sale_lines.append(sale_line)
+
+        primary_payment = dict(
+            payment_lines=[
+                dict(
+                    payment_method=dict(_class="CardPayment"),
+                    amount=dict(value=self.payable),
+                )
+            ]
+        )
+        transaction = dict(
+            description=description,
+            sale_lines=sale_lines,
+            primary_payment=primary_payment,
+        )
+        if store_id:
+            transaction["owner"] = dict(object_id=store_id)
+        if self.discount:
+            transaction["discount_vat"] = self.discount
+            transaction["global_discount_vat"] = self.discount
+
+        payload = dict(transaction=transaction, customer=customer)
+
+        try:
+            sale = api.create_sale(payload)
+        except Exception as exception:
+            if hasattr(exception, "error"):
+                self.logger.warn(str(exception.error._data))
+            raise
+
+        # links the order to the sale right after its creation in Omni, so
+        # that an import failing afterwards (eg: as Omni fails to issue its
+        # document) is resumed on this sale instead of creating another one
+        meta = dict(self.meta)
+        meta.update(
+            omni_sale=sale["object_id"],
+            omni_sale_identifier=sale["identifier"],
+            omni_url=api.base_url + "omni_sam/sales/%s" % sale["object_id"],
+        )
+        self._set_fields(meta=meta)
+
+        return sale
+
+    def _lock_omni(self):
+        """
+        Locks the order for an import into Omni, refusing the lock while
+        another import holds it, unless that lock is stale (older than the
+        timeout, eg: as the process that held it was killed).
+
+        With MongoDB the lock is taken atomically, setting the new lock only
+        in case the current one is still the one read, so that from concurrent
+        imports a single one of them gets the lock. With any other engine
+        (eg: TinyDB) no lock is taken, as it has no such atomic operation.
+        """
+
+        # takes no lock with an engine other than MongoDB, as the lock
+        # depends on its atomic find and modify operation
+        if not self.__class__._is_mongo():
+            return
+
+        # retrieves the current lock of the order from the data source (as
+        # the instance may be stale), refusing a lock that is still valid
+        current = time.time()
+        store = self._get_store()
+        model = store.find_one({"_id": self._id})
+        lock = model.get("omni_lock", None) if model else None
+        if lock and current - lock < OMNI_TIMEOUT:
+            raise appier.OperationalError(
+                message="Order already being imported into Omni", code=409
+            )
+
+        # sets the new lock only in case the current one is still the one
+        # read, the lock being refused in case another import took it first
+        model = store.find_and_modify(
+            {"_id": self._id, "omni_lock": lock}, {"$set": {"omni_lock": current}}
+        )
+        if not model:
+            raise appier.OperationalError(
+                message="Order already being imported into Omni", code=409
+            )
+        self.omni_lock = current
+
+    def _unlock_omni(self):
+        # releases the lock of the order (with MongoDB, the only engine that
+        # takes it), only in case it's still the one set by this import, as
+        # it may have been taken by another import in the meantime (as stale)
+        if not self.__class__._is_mongo():
+            return
+        store = self._get_store()
+        store.find_and_modify(
+            {"_id": self._id, "omni_lock": self.omni_lock},
+            {"$set": {"omni_lock": 0.0}},
+        )
+        self.omni_lock = 0.0
+
+    def _set_fields(self, **values):
+        # sets the provided values in the data source entry of the order (and
+        # in the instance), with MongoDB through a targeted update, so that no
+        # other value of the order changed in the meantime (eg: by an admin)
+        # is overwritten, and with any other engine (eg: TinyDB) through the
+        # save of a reloaded order, that may overwrite a change made between
+        # its reload and its save
+        if self.__class__._is_mongo():
+            store = self._get_store()
+            store.update({"_id": self._id}, {"$set": values})
+        else:
+            order = self.reload()
+            for name, value in appier.legacy.iteritems(values):
+                setattr(order, name, value)
+            order.save()
+        for name, value in appier.legacy.iteritems(values):
+            setattr(self, name, value)

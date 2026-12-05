@@ -48,6 +48,7 @@ class OrderController(appier.Controller):
         order = budy.Order.get(key=key)
         account = budy.BudyAccount.from_session()
         order.verify_account(account)
+        order.verify_store_account(account)
         order.mark_paid_s()
         order.notify_s()
         return self.redirect(self.url_for("order.me"))

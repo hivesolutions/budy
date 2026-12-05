@@ -40,6 +40,11 @@ RECORDS = 100
 """ The default value for the number of records that are
 going to be retrieved per each HTTP request """
 
+ATTEMPTS = 5
+""" The default value for the maximum number of attempts to
+import an order into Omni, after which its automatic import is
+given up, leaving it to be imported by hand """
+
 
 class OmniBot(base.Bot):
     def __init__(self, *args, **kwargs):
@@ -47,14 +52,20 @@ class OmniBot(base.Bot):
         self.enabled = appier.conf("OMNI_BOT_ENABLED", False, cast=bool)
         self.store = appier.conf("OMNI_BOT_STORE", None, cast=int)
         self.records = appier.conf("OMNI_BOT_RECORDS", RECORDS)
+        self.auto_import = appier.conf("OMNI_BOT_IMPORT", False, cast=bool)
+        self.attempts = appier.conf("OMNI_BOT_ATTEMPTS", ATTEMPTS, cast=int)
         self.enabled = kwargs.get("enabled", self.enabled)
         self.store = kwargs.get("store", self.store)
         self.records = kwargs.get("records", self.records)
+        self.auto_import = kwargs.get("auto_import", self.auto_import)
+        self.attempts = kwargs.get("attempts", self.attempts)
         self.api = None
 
     def tick(self):
         if not self.enabled:
             return
+        if self.auto_import:
+            self.import_orders()
         self.sync_products()
         self.fix_products()
         self.gc_products()
@@ -76,6 +87,11 @@ class OmniBot(base.Bot):
         self.logger.info("Starting Omni GC ...")
         self.gc_measurements_db()
         self.logger.info("Ended Omni GC")
+
+    def import_orders(self):
+        self.logger.info("Starting Omni import ...")
+        self.import_orders_db()
+        self.logger.info("Ended Omni import")
 
     def sync_products_store(self):
         self.logger.info("Starting syncing of products from store ...")
@@ -234,6 +250,40 @@ class OmniBot(base.Bot):
             else:
                 object_ids.append(object_id)
 
+    def import_orders_db(self):
+        # verifies if there's any (paid) order waiting to be imported into
+        # Omni, returning immediately in case there's none, avoiding any
+        # request and the loading of the orders
+        pending = budy.Order.get(omni_pending=True, raise_e=False)
+        if not pending:
+            return
+
+        # retrieves the invoice threshold of Omni once for every order,
+        # skipping the import in case it can't be retrieved, so that it's
+        # tried again in the next run, with no failed attempt counted for
+        # the orders, as their documents depend on it, the failures that
+        # won't go away by themselves (eg: missing permissions) being
+        # logged as errors and the other ones (eg: Omni is down) as warnings
+        try:
+            threshold = self.get_threshold()
+        except Exception as exception:
+            if self.is_permanent(exception):
+                self.logger.error(
+                    "Problem retrieving the invoice threshold - %s ..." % exception
+                )
+            else:
+                self.logger.warn(
+                    "Problem retrieving the invoice threshold - %s ..." % exception
+                )
+            return
+
+        orders = budy.Order.find_e(omni_pending=True)
+
+        self.logger.info("Importing %d orders into Omni ..." % len(orders))
+
+        for order in orders:
+            self.import_order_safe(order, threshold=threshold)
+
     def sync_product_safe(self, merchandise, *args, **kwargs):
         try:
             self.sync_product(merchandise, *args, **kwargs)
@@ -373,6 +423,46 @@ class OmniBot(base.Bot):
             parent.measurements.append(measurement)
             parent.save()
 
+    def import_order_safe(self, order, threshold=None):
+        # reloads the order right before its import, as it may have changed
+        # since the start of the run (eg: canceled or no longer paid), so
+        # that it's skipped in case it's no longer waiting to be imported
+        order = order.reload()
+        if not order.omni_pending or not order.paid:
+            return
+
+        try:
+            order.import_omni_s(invoice=True, threshold=threshold, read_threshold=False)
+        except Exception as exception:
+            # skips the order with no failed attempt counted in case another
+            # import of it is running (eg: by hand), to be tried again (in
+            # case it's still waiting to be imported) in the next run
+            if getattr(exception, "code", None) == 409:
+                self.logger.info(
+                    "Skipping order %s, already being imported ..." % order.reference
+                )
+                return
+
+            # counts the failed attempt of the order (that remains paid),
+            # giving up on its automatic import once the maximum number of
+            # attempts is reached (eg: a product not imported from Omni),
+            # so that it's imported by hand instead of failing forever
+            given_up = order.fail_omni_s(self.attempts)
+            if given_up:
+                self.logger.error(
+                    "Problem importing order %s, giving up after %d attempts - %s ..."
+                    % (order.reference, order.omni_attempts, exception)
+                )
+            else:
+                self.logger.warn(
+                    "Problem importing order %s - %s ..." % (order.reference, exception)
+                )
+            lines = traceback.format_exc().splitlines()
+            for line in lines:
+                self.logger.info(line)
+            return
+        self.logger.info("Imported order %s into Omni ..." % order.reference)
+
     def get_api(self):
         import omni
 
@@ -385,3 +475,18 @@ class OmniBot(base.Bot):
         import omni
 
         return omni.OmniError
+
+    def get_threshold(self):
+        api = self.get_api()
+        return budy.Order.get_omni_threshold(api)
+
+    def is_permanent(self, exception):
+        # verifies if the provided exception is one of the failures that
+        # won't go away by themselves, as the ones of the code (eg: an omni-api
+        # with no configuration API or a malformed value) and the ones of the
+        # HTTP request (eg: missing permissions), that wrap the HTTP error
+        if isinstance(exception, (AttributeError, KeyError, TypeError, ValueError)):
+            return True
+        error = getattr(exception, "error", exception)
+        code = getattr(error, "code", None)
+        return code in (401, 403, 404)
