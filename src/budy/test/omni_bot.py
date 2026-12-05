@@ -59,15 +59,32 @@ class OmniBotTest(unittest.TestCase):
         self.assertEqual(calls, [])
 
         bot.enabled = True
-        bot.auto_import = False
         bot.tick()
 
         self.assertEqual(calls, ["sync", "fix", "gc"])
 
-        bot.auto_import = True
-        bot.tick()
+    def test_tick_import(self):
+        calls = []
 
-        self.assertEqual(calls, ["sync", "fix", "gc", "import", "sync", "fix", "gc"])
+        bot = budy.OmniBot(owner=self.app, enabled=False, auto_import=True)
+        bot.sync_products = lambda: calls.append("sync")
+        bot.fix_products = lambda: calls.append("fix")
+        bot.gc_products = lambda: calls.append("gc")
+        bot.import_orders = lambda: calls.append("import")
+        bot.tick_import()
+
+        self.assertEqual(calls, [])
+
+        bot.enabled = True
+        bot.auto_import = False
+        bot.tick_import()
+
+        self.assertEqual(calls, [])
+
+        bot.auto_import = True
+        bot.tick_import()
+
+        self.assertEqual(calls, ["import"])
 
     def test_import_orders(self):
         product = self._create_product()

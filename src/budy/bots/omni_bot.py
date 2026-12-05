@@ -64,11 +64,16 @@ class OmniBot(base.Bot):
     def tick(self):
         if not self.enabled:
             return
-        if self.auto_import:
-            self.import_orders()
         self.sync_products()
         self.fix_products()
         self.gc_products()
+
+    def tick_import(self):
+        if not self.enabled:
+            return
+        if not self.auto_import:
+            return
+        self.import_orders()
 
     def sync_products(self):
         self.logger.info("Starting Omni sync ...")
@@ -89,9 +94,12 @@ class OmniBot(base.Bot):
         self.logger.info("Ended Omni GC")
 
     def import_orders(self):
-        self.logger.info("Starting Omni import ...")
+        # logs the start and the end of the import as debug, as it runs in
+        # a short cycle of its own (eg: every 3 minutes) mostly with no order
+        # to import, the imported orders being logged as info
+        self.logger.debug("Starting Omni import ...")
         self.import_orders_db()
-        self.logger.info("Ended Omni import")
+        self.logger.debug("Ended Omni import")
 
     def sync_products_store(self):
         self.logger.info("Starting syncing of products from store ...")
