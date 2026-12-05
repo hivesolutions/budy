@@ -70,6 +70,7 @@ class ImportSchedulerTest(unittest.TestCase):
         scheduler = budy.ImportScheduler(self.app)
 
         self.assertEqual(scheduler.timeout, 900.0)
+        self.assertEqual(scheduler.omni_bot.retry_delay, 900.0)
         self.assertNotEqual(scheduler.omni_bot, self.app.scheduler.omni_bot)
 
         try:
@@ -88,6 +89,7 @@ class ImportSchedulerTest(unittest.TestCase):
             scheduler = budy.ImportScheduler(self.app)
 
             self.assertEqual(scheduler.timeout, 60.0)
+            self.assertEqual(scheduler.omni_bot.retry_delay, 60.0)
         finally:
             appier.conf_r("SCHEDULER_TIMEOUT")
             appier.conf_r("OMNI_BOT_IMPORT_TIMEOUT")

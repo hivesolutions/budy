@@ -65,11 +65,14 @@ class ImportScheduler(appier.Scheduler):
         # sets the timeout of the import loop from its own configuration
         # value, as the scheduler sets the generic one (of the main loop)
         # for every scheduler, and runs an Omni bot of its own, so that the
-        # import shares no Omni client with the sync of the products
+        # import shares no Omni client with the sync of the products, that
+        # spaces the retries of a failed import by (at least) that timeout
         self.timeout = appier.conf(
             "OMNI_BOT_IMPORT_TIMEOUT", IMPORT_TIMEOUT, cast=float
         )
-        self.omni_bot = omni_bot.OmniBot(owner=owner, **kwargs)
+        self.omni_bot = omni_bot.OmniBot(
+            owner=owner, retry_delay=self.timeout, **kwargs
+        )
 
     def tick(self):
         appier.Scheduler.tick(self)

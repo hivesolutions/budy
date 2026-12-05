@@ -1341,11 +1341,13 @@ class OrderTest(unittest.TestCase):
 
             order = create_order()
             order.omni_attempts = 3
+            order.omni_retry = 1.0
             order.mark_paid_s()
 
             self.assertEqual(order.paid, True)
             self.assertEqual(order.omni_pending, True)
             self.assertEqual(order.omni_attempts, 0)
+            self.assertEqual(order.omni_retry, 0.0)
             self.assertEqual(order.reload().omni_pending, True)
             self.assertEqual(awakes, [True])
 
@@ -1964,7 +1966,9 @@ class OrderTest(unittest.TestCase):
         self.assertEqual(order.fail_omni_s(3), False)
         self.assertEqual(order.omni_attempts, 1)
         self.assertEqual(order.omni_pending, True)
-        self.assertEqual(order.fail_omni_s(3), False)
+        self.assertEqual(order.omni_retry <= time.time(), True)
+        self.assertEqual(order.fail_omni_s(3, delay=900.0), False)
+        self.assertEqual(order.omni_retry > time.time() + 800.0, True)
         self.assertEqual(order.fail_omni_s(3), True)
 
         order = order.reload()

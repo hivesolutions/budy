@@ -137,7 +137,9 @@ class OmniBotTest(unittest.TestCase):
 
         api["create_sale"] = create_sale
 
-        bot = budy.OmniBot(owner=self.app, auto_import=True, attempts=2)
+        bot = budy.OmniBot(
+            owner=self.app, auto_import=True, attempts=2, retry_delay=900.0
+        )
         bot.api = api
 
         try:
@@ -156,6 +158,20 @@ class OmniBotTest(unittest.TestCase):
         self.assertEqual(order.paid, True)
         self.assertEqual(order.omni_pending, True)
         self.assertEqual(order.omni_attempts, 1)
+
+        # a run before the retry of the failed import is due (eg: woken by
+        # the payment of another order) doesn't try the order again, so that
+        # its attempts are spaced by (at least) an import cycle
+        bot.import_orders()
+        order = order.reload()
+
+        self.assertEqual(len(payloads), 1)
+        self.assertEqual(order.omni_pending, True)
+        self.assertEqual(order.omni_attempts, 1)
+
+        # the order is tried again once the retry of its import is due
+        order.omni_retry = 0.0
+        order.save()
 
         # the import is given up once the maximum number of attempts is
         # reached, the order being left to be imported by hand
