@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-* Support for connecting to Omni with an access token, such as the never-expiring one of a service account, instead of a username and password - [hivesolutions/omni-api#29](https://github.com/hivesolutions/omni-api/issues/29)
+*
 
 ### Changed
 
@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 *
+
+## [0.16.0] - 2026-12-05
+
+### Added
+
+* Support for connecting to Omni with an access token, such as the never-expiring one of a service account, instead of a username and password - [hivesolutions/omni-api#29](https://github.com/hivesolutions/omni-api/issues/29)
 
 ## [0.15.0] - 2026-12-05
 
