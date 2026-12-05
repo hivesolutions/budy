@@ -95,7 +95,7 @@ class OmniBot(base.Bot):
 
     def import_orders(self):
         # logs the start and the end of the import as debug, as it runs in
-        # a short cycle of its own (eg: every 3 minutes) mostly with no order
+        # a short cycle of its own (eg: every 15 minutes) mostly with no order
         # to import, the imported orders being logged as info
         self.logger.debug("Starting Omni import ...")
         self.import_orders_db()

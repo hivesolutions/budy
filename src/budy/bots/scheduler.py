@@ -39,7 +39,7 @@ loop between ticks, this value should not be too small
 to spend many resources or to high to create a long set
 of time between external interactions """
 
-IMPORT_TIMEOUT = 180.0
+IMPORT_TIMEOUT = 900.0
 """ The time value to be used to sleep the import sequence
 loop between ticks, much shorter than the main one, so that
 the paid orders are imported into Omni soon after their
