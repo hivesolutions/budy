@@ -13,11 +13,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-* Paid orders imported into Omni right after their payment, in a cycle of their own apart from the slower product sync - [#67](https://github.com/hivesolutions/budy/issues/67)
+*
 
 ### Fixed
 
 *
+
+## [0.17.0] - 2026-12-05
+
+### Changed
+
+* Paid orders imported into Omni right after their payment, in a cycle of their own apart from the slower product sync - [#67](https://github.com/hivesolutions/budy/issues/67)
 
 ## [0.16.0] - 2026-12-05
 
