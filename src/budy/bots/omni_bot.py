@@ -28,6 +28,7 @@ __copyright__ = "Copyright (c) 2008-2024 Hive Solutions Lda."
 __license__ = "Apache License, Version 2.0"
 """ The license for the module """
 
+import time
 import traceback
 
 import appier
@@ -59,16 +60,22 @@ class OmniBot(base.Bot):
         self.records = kwargs.get("records", self.records)
         self.auto_import = kwargs.get("auto_import", self.auto_import)
         self.attempts = kwargs.get("attempts", self.attempts)
+        self.retry_delay = kwargs.get("retry_delay", 0.0)
         self.api = None
 
     def tick(self):
         if not self.enabled:
             return
-        if self.auto_import:
-            self.import_orders()
         self.sync_products()
         self.fix_products()
         self.gc_products()
+
+    def tick_import(self):
+        if not self.enabled:
+            return
+        if not self.auto_import:
+            return
+        self.import_orders()
 
     def sync_products(self):
         self.logger.info("Starting Omni sync ...")
@@ -89,9 +96,12 @@ class OmniBot(base.Bot):
         self.logger.info("Ended Omni GC")
 
     def import_orders(self):
-        self.logger.info("Starting Omni import ...")
+        # logs the start and the end of the import as debug, as it runs in
+        # a short cycle of its own (eg: every 15 minutes) mostly with no order
+        # to import, the imported orders being logged as info
+        self.logger.debug("Starting Omni import ...")
         self.import_orders_db()
-        self.logger.info("Ended Omni import")
+        self.logger.debug("Ended Omni import")
 
     def sync_products_store(self):
         self.logger.info("Starting syncing of products from store ...")
@@ -251,11 +261,15 @@ class OmniBot(base.Bot):
                 object_ids.append(object_id)
 
     def import_orders_db(self):
-        # verifies if there's any (paid) order waiting to be imported into
-        # Omni, returning immediately in case there's none, avoiding any
-        # request and the loading of the orders
-        pending = budy.Order.get(omni_pending=True, raise_e=False)
-        if not pending:
+        # retrieves the (paid) orders waiting to be imported into Omni that
+        # are due, skipping the ones whose failed import is not to be retried
+        # yet (so that their attempts are spaced by an import cycle, even when
+        # the payments of other orders wake the import), returning immediately
+        # in case there's none, avoiding any request
+        now = time.time()
+        orders = budy.Order.find_e(omni_pending=True)
+        orders = [order for order in orders if (order.omni_retry or 0.0) <= now]
+        if not orders:
             return
 
         # retrieves the invoice threshold of Omni once for every order,
@@ -276,8 +290,6 @@ class OmniBot(base.Bot):
                     "Problem retrieving the invoice threshold - %s ..." % exception
                 )
             return
-
-        orders = budy.Order.find_e(omni_pending=True)
 
         self.logger.info("Importing %d orders into Omni ..." % len(orders))
 
@@ -447,7 +459,7 @@ class OmniBot(base.Bot):
             # giving up on its automatic import once the maximum number of
             # attempts is reached (eg: a product not imported from Omni),
             # so that it's imported by hand instead of failing forever
-            given_up = order.fail_omni_s(self.attempts)
+            given_up = order.fail_omni_s(self.attempts, delay=self.retry_delay)
             if given_up:
                 self.logger.error(
                     "Problem importing order %s, giving up after %d attempts - %s ..."

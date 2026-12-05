@@ -35,6 +35,7 @@ class AdminController(appier.Controller):
     @appier.route("/admin/force_scheduler", ("GET", "POST"))
     def force_scheduler(self):
         self.scheduler.awake()
+        self.import_scheduler.awake()
         return self.redirect(
             self.url_for("admin.operations", message="Forced scheduler to run")
         )

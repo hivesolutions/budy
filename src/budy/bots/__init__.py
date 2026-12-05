@@ -32,5 +32,5 @@ from . import tracking_bot
 
 from .base import Bot
 from .omni_bot import OmniBot
-from .scheduler import Scheduler
+from .scheduler import Scheduler, ImportScheduler
 from .tracking_bot import TrackingBot

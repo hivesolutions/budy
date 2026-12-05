@@ -193,6 +193,16 @@ class Order(bundle.Bundle):
         given up once the maximum number of attempts is reached""",
     )
 
+    omni_retry = appier.field(
+        type=float,
+        initial=0.0,
+        safe=True,
+        observations="""The time after which a failed import of the order
+        into Omni may be retried by the Omni bot, so that its attempts are
+        spaced by (at least) an import cycle, even when the payments of
+        other orders wake the import in the meantime""",
+    )
+
     omni_lock = appier.field(
         type=float,
         initial=0.0,
@@ -1070,7 +1080,13 @@ class Order(bundle.Bundle):
         exists = name in self.notifications
         if not exists:
             self.notifications.append(name)
-        self.save()
+
+        # stores only the notifications of the order (with a targeted update),
+        # as the instance may be stale, the order having been changed in the
+        # meantime (eg: imported into Omni right after its payment, by the
+        # import scheduler that the payment wakes), so that such changes are
+        # not overwritten by the (complete) save of the stale instance
+        self._set_fields(notifications=self.notifications)
 
     @appier.operation(name="Mark Waiting Payment")
     def mark_waiting_payment_s(self):
@@ -1093,10 +1109,20 @@ class Order(bundle.Bundle):
         if auto_import and not self.meta.get("omni_timestamp", None):
             self.omni_pending = True
             self.omni_attempts = 0
+            self.omni_retry = 0.0
 
         self.set_reference_f_s()
         self.decrement_inventory_s()
         self.save()
+
+        # wakes the import scheduler of the app in case the order is waiting
+        # to be imported into Omni, so that it's imported right after its
+        # payment, instead of in the next import cycle (that remains as the
+        # fallback, eg: in case the scheduler is busy with another import)
+        if self.omni_pending:
+            scheduler = getattr(self.owner, "import_scheduler", None)
+            if scheduler:
+                scheduler.awake()
 
     @appier.operation(name="Unmark Paid")
     def unmark_paid_s(self):
@@ -1281,7 +1307,7 @@ class Order(bundle.Bundle):
         finally:
             self._unlock_omni()
 
-    def fail_omni_s(self, attempts):
+    def fail_omni_s(self, attempts, delay=0.0):
         """
         Registers a failed automatic import of the order into Omni, the
         order remaining paid, giving up on its automatic import once the
@@ -1291,13 +1317,20 @@ class Order(bundle.Bundle):
         :type attempts: int
         :param attempts: The maximum number of attempts to import the
         order into Omni, before its automatic import is given up.
+        :type delay: float
+        :param delay: The time (in seconds) before which the import of
+        the order is not retried, so that its attempts are spaced.
         :rtype: bool
         :return: If the automatic import of the order was given up.
         """
 
         omni_attempts = (self.omni_attempts or 0) + 1
         omni_pending = omni_attempts < attempts
-        self._set_fields(omni_attempts=omni_attempts, omni_pending=omni_pending)
+        self._set_fields(
+            omni_attempts=omni_attempts,
+            omni_pending=omni_pending,
+            omni_retry=time.time() + delay,
+        )
         return not omni_pending
 
     @appier.operation(

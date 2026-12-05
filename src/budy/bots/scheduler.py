@@ -39,6 +39,12 @@ loop between ticks, this value should not be too small
 to spend many resources or to high to create a long set
 of time between external interactions """
 
+IMPORT_TIMEOUT = 900.0
+""" The time value to be used to sleep the import sequence
+loop between ticks, much shorter than the main one, so that
+the paid orders are imported into Omni soon after their
+payment, apart from the (longer) sync of the products """
+
 
 class Scheduler(appier.Scheduler):
     def __init__(self, owner, *args, **kwargs):
@@ -50,3 +56,24 @@ class Scheduler(appier.Scheduler):
         appier.Scheduler.tick(self)
         self.omni_bot.tick()
         self.tracking_bot.tick()
+
+
+class ImportScheduler(appier.Scheduler):
+    def __init__(self, owner, *args, **kwargs):
+        appier.Scheduler.__init__(self, owner, timeout=IMPORT_TIMEOUT, *args, **kwargs)
+
+        # sets the timeout of the import loop from its own configuration
+        # value, as the scheduler sets the generic one (of the main loop)
+        # for every scheduler, and runs an Omni bot of its own, so that the
+        # import shares no Omni client with the sync of the products, that
+        # spaces the retries of a failed import by (at least) that timeout
+        self.timeout = appier.conf(
+            "OMNI_BOT_IMPORT_TIMEOUT", IMPORT_TIMEOUT, cast=float
+        )
+        self.omni_bot = omni_bot.OmniBot(
+            owner=owner, retry_delay=self.timeout, **kwargs
+        )
+
+    def tick(self):
+        appier.Scheduler.tick(self)
+        self.omni_bot.tick_import()

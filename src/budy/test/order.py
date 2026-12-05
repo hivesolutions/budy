@@ -1292,6 +1292,60 @@ class OrderTest(unittest.TestCase):
             appier.AssertionError, lambda: order.verify_store_account(account)
         )
 
+    def test_notify_s(self):
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, quantity_hand=5.0
+        )
+        product.save()
+
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
+
+        order = budy.Order()
+        order.save()
+
+        order_line = budy.OrderLine(quantity=1.0)
+        order_line.product = product
+        order_line.save()
+        order.add_line_s(order_line)
+
+        order.shipping_address = address
+        order.billing_address = address
+        order.email = "username@email.com"
+        order.save()
+
+        order.pay_s(payment_data=dict(type="simple"), strict=False)
+        order.mark_paid_s()
+
+        # changes the order behind the instance, as its import into Omni
+        # does right after its payment, so that the notification of the (now
+        # stale) instance is verified not to overwrite those changes
+        other = order.reload()
+        meta = dict(other.meta)
+        meta.update(omni_sale=1, omni_timestamp=1.0)
+        other._set_fields(status="invoiced", omni_pending=False, meta=meta)
+
+        order.notify_s()
+
+        self.assertEqual(order.notifications, ["order.paid"])
+
+        order = order.reload()
+
+        self.assertEqual(order.notifications, ["order.paid"])
+        self.assertEqual(order.status, "invoiced")
+        self.assertEqual(order.omni_pending, False)
+        self.assertEqual(order.meta["omni_sale"], 1)
+        self.assertEqual(order.meta["omni_timestamp"], 1.0)
+
+        order.notify_s()
+
+        self.assertEqual(order.reload().notifications, ["order.paid", "order.invoiced"])
+
     def test_mark_paid_s(self):
         product = budy.Product(
             short_description="product", gender="Male", price=10.0, quantity_hand=5.0
@@ -1323,24 +1377,33 @@ class OrderTest(unittest.TestCase):
             order.pay_s(payment_data=dict(type="simple"), strict=False)
             return order
 
+        # replaces the waking of the import scheduler, so that the orders
+        # that wake it (the ones waiting to be imported) are recorded
+        awakes = []
+        self.app.import_scheduler.awake = lambda: awakes.append(True)
+
         order = create_order()
         order.mark_paid_s()
 
         self.assertEqual(order.paid, True)
         self.assertEqual(order.status, "paid")
         self.assertEqual(order.omni_pending, False)
+        self.assertEqual(awakes, [])
 
         try:
             appier.conf_s("OMNI_BOT_IMPORT", True)
 
             order = create_order()
             order.omni_attempts = 3
+            order.omni_retry = 1.0
             order.mark_paid_s()
 
             self.assertEqual(order.paid, True)
             self.assertEqual(order.omni_pending, True)
             self.assertEqual(order.omni_attempts, 0)
+            self.assertEqual(order.omni_retry, 0.0)
             self.assertEqual(order.reload().omni_pending, True)
+            self.assertEqual(awakes, [True])
 
             order.unmark_paid_s()
 
@@ -1354,6 +1417,18 @@ class OrderTest(unittest.TestCase):
 
             self.assertEqual(order.paid, True)
             self.assertEqual(order.omni_pending, False)
+            self.assertEqual(awakes, [True])
+
+            # verifies that an app with no import scheduler (eg: one that
+            # runs no bots) still marks the order to be imported
+            del self.app.import_scheduler
+
+            order = create_order()
+            order.mark_paid_s()
+
+            self.assertEqual(order.paid, True)
+            self.assertEqual(order.omni_pending, True)
+            self.assertEqual(awakes, [True])
         finally:
             appier.conf_r("OMNI_BOT_IMPORT")
 
@@ -1945,7 +2020,9 @@ class OrderTest(unittest.TestCase):
         self.assertEqual(order.fail_omni_s(3), False)
         self.assertEqual(order.omni_attempts, 1)
         self.assertEqual(order.omni_pending, True)
-        self.assertEqual(order.fail_omni_s(3), False)
+        self.assertEqual(order.omni_retry <= time.time(), True)
+        self.assertEqual(order.fail_omni_s(3, delay=900.0), False)
+        self.assertEqual(order.omni_retry > time.time() + 800.0, True)
         self.assertEqual(order.fail_omni_s(3), True)
 
         order = order.reload()

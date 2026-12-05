@@ -43,12 +43,14 @@ class BudyApp(appier.WebApp):
         self.login_redirect = "base.index_store"
         self.logout_redirect = "base.signin"
         self.scheduler = bots.Scheduler(self)
+        self.import_scheduler = bots.ImportScheduler(self)
         self.omni_api = None
         self.seeplus_api = None
 
     def start(self):
         appier.WebApp.start(self)
         self.scheduler.start()
+        self.import_scheduler.start()
         self.admin_part.add_operation(
             "force_scheduler",
             "admin.force_scheduler",
