@@ -1775,6 +1775,9 @@ class OrderTest(unittest.TestCase):
         self.assertEqual(order.meta["omni_sale_identifier"], "1/2")
 
     def test_import_omni_s_lock(self):
+        if not budy.Order._is_mongo():
+            self.skipTest("The lock of the imports needs MongoDB")
+
         product = budy.Product(
             short_description="product", gender="Male", price=10.0, quantity_hand=10.0
         )
@@ -1868,7 +1871,7 @@ class OrderTest(unittest.TestCase):
             model = find_one(*args, **kwargs)
             store.find_and_modify(
                 {"_id": order._id, "omni_lock": 0.0},
-                {"$max": {"omni_lock": time.time()}},
+                {"$set": {"omni_lock": time.time()}},
             )
             return model
 

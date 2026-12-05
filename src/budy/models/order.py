@@ -596,6 +596,15 @@ class Order(bundle.Bundle):
         order = cls.get(key=key, raise_e=False)
         order.cancel_s(notify=True)
 
+    @classmethod
+    def _is_mongo(cls):
+        # verifies if the data source in use is MongoDB, the only engine for
+        # which the atomic operations of the Omni imports (their lock and
+        # targeted writes) are implemented, the other engines (eg: TinyDB)
+        # using basic implementations through the model API
+        adapter = appier.get_adapter()
+        return isinstance(adapter, appier.MongoAdapter)
+
     def pre_validate(self):
         bundle.Bundle.pre_validate(self)
         if self.is_open():
@@ -2422,10 +2431,16 @@ class Order(bundle.Bundle):
         another import holds it, unless that lock is stale (older than the
         timeout, eg: as the process that held it was killed).
 
-        The lock is taken atomically in the data source, setting the new
-        lock only in case the current one is still the one read, so that
-        from concurrent imports a single one of them gets the lock.
+        With MongoDB the lock is taken atomically, setting the new lock only
+        in case the current one is still the one read, so that from concurrent
+        imports a single one of them gets the lock. With any other engine
+        (eg: TinyDB) no lock is taken, as it has no such atomic operation.
         """
+
+        # takes no lock with an engine other than MongoDB, as the lock
+        # depends on its atomic find and modify operation
+        if not self.__class__._is_mongo():
+            return
 
         # retrieves the current lock of the order from the data source (as
         # the instance may be stale), refusing a lock that is still valid
@@ -2440,12 +2455,9 @@ class Order(bundle.Bundle):
 
         # sets the new lock only in case the current one is still the one
         # read, the lock being refused in case another import took it first
-        try:
-            model = store.find_and_modify(
-                {"_id": self._id, "omni_lock": lock}, {"$max": {"omni_lock": current}}
-            )
-        except appier.OperationalError:
-            model = None
+        model = store.find_and_modify(
+            {"_id": self._id, "omni_lock": lock}, {"$set": {"omni_lock": current}}
+        )
         if not model:
             raise appier.OperationalError(
                 message="Order already being imported into Omni", code=409
@@ -2453,25 +2465,32 @@ class Order(bundle.Bundle):
         self.omni_lock = current
 
     def _unlock_omni(self):
-        # releases the lock of the order, only in case it's still the one
-        # set by this import, as it may have been taken by another import
-        # in the meantime (as stale), clearing it to zero
+        # releases the lock of the order (with MongoDB, the only engine that
+        # takes it), only in case it's still the one set by this import, as
+        # it may have been taken by another import in the meantime (as stale)
+        if not self.__class__._is_mongo():
+            return
         store = self._get_store()
-        try:
-            store.find_and_modify(
-                {"_id": self._id, "omni_lock": self.omni_lock},
-                {"$min": {"omni_lock": 0.0}},
-            )
-        except appier.OperationalError:
-            pass
+        store.find_and_modify(
+            {"_id": self._id, "omni_lock": self.omni_lock},
+            {"$set": {"omni_lock": 0.0}},
+        )
         self.omni_lock = 0.0
 
     def _set_fields(self, **values):
         # sets the provided values in the data source entry of the order (and
-        # in the instance) with a targeted update, so that no other value of
-        # the order changed in the meantime (eg: by an admin) is overwritten,
-        # as it would be by the save of a stale instance
-        store = self._get_store()
-        store.update({"_id": self._id}, {"$set": values})
+        # in the instance), with MongoDB through a targeted update, so that no
+        # other value of the order changed in the meantime (eg: by an admin)
+        # is overwritten, and with any other engine (eg: TinyDB) through the
+        # save of a reloaded order, that may overwrite a change made between
+        # its reload and its save
+        if self.__class__._is_mongo():
+            store = self._get_store()
+            store.update({"_id": self._id}, {"$set": values})
+        else:
+            order = self.reload()
+            for name, value in appier.legacy.iteritems(values):
+                setattr(order, name, value)
+            order.save()
         for name, value in appier.legacy.iteritems(values):
             setattr(self, name, value)

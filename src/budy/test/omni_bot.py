@@ -196,6 +196,9 @@ class OmniBotTest(unittest.TestCase):
         self.assertEqual(order.omni_attempts, 0)
 
     def test_import_orders_locked(self):
+        if not budy.Order._is_mongo():
+            self.skipTest("The lock of the imports needs MongoDB")
+
         product = self._create_product()
         api, payloads, invoices, slips = self._build_api(threshold="5")
 
