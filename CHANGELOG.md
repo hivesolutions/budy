@@ -9,11 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-* Automatic import into Omni of the orders once paid, with their invoice or money sale slip by the invoice threshold of Omni, behind a setting - [#65](https://github.com/hivesolutions/budy/issues/65)
+*
 
 ### Changed
 
 *
+
+### Fixed
+
+*
+
+## [0.15.0] - 2026-12-05
+
+### Added
+
+* Automatic import into Omni of the orders once paid, with their invoice or money sale slip by the invoice threshold of Omni, behind a setting - [#65](https://github.com/hivesolutions/budy/issues/65)
 
 ### Fixed
 
