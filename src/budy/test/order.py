@@ -1292,6 +1292,60 @@ class OrderTest(unittest.TestCase):
             appier.AssertionError, lambda: order.verify_store_account(account)
         )
 
+    def test_notify_s(self):
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, quantity_hand=5.0
+        )
+        product.save()
+
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
+
+        order = budy.Order()
+        order.save()
+
+        order_line = budy.OrderLine(quantity=1.0)
+        order_line.product = product
+        order_line.save()
+        order.add_line_s(order_line)
+
+        order.shipping_address = address
+        order.billing_address = address
+        order.email = "username@email.com"
+        order.save()
+
+        order.pay_s(payment_data=dict(type="simple"), strict=False)
+        order.mark_paid_s()
+
+        # changes the order behind the instance, as its import into Omni
+        # does right after its payment, so that the notification of the (now
+        # stale) instance is verified not to overwrite those changes
+        other = order.reload()
+        meta = dict(other.meta)
+        meta.update(omni_sale=1, omni_timestamp=1.0)
+        other._set_fields(status="invoiced", omni_pending=False, meta=meta)
+
+        order.notify_s()
+
+        self.assertEqual(order.notifications, ["order.paid"])
+
+        order = order.reload()
+
+        self.assertEqual(order.notifications, ["order.paid"])
+        self.assertEqual(order.status, "invoiced")
+        self.assertEqual(order.omni_pending, False)
+        self.assertEqual(order.meta["omni_sale"], 1)
+        self.assertEqual(order.meta["omni_timestamp"], 1.0)
+
+        order.notify_s()
+
+        self.assertEqual(order.reload().notifications, ["order.paid", "order.invoiced"])
+
     def test_mark_paid_s(self):
         product = budy.Product(
             short_description="product", gender="Male", price=10.0, quantity_hand=5.0

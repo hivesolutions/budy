@@ -1080,7 +1080,13 @@ class Order(bundle.Bundle):
         exists = name in self.notifications
         if not exists:
             self.notifications.append(name)
-        self.save()
+
+        # stores only the notifications of the order (with a targeted update),
+        # as the instance may be stale, the order having been changed in the
+        # meantime (eg: imported into Omni right after its payment, by the
+        # import scheduler that the payment wakes), so that such changes are
+        # not overwritten by the (complete) save of the stale instance
+        self._set_fields(notifications=self.notifications)
 
     @appier.operation(name="Mark Waiting Payment")
     def mark_waiting_payment_s(self):
