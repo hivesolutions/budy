@@ -1,5 +1,5 @@
 redis
-omni-api
+omni-api>=0.18.0
 stripe-api
 easypay-api
 paypal-api
