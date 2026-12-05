@@ -1098,6 +1098,15 @@ class Order(bundle.Bundle):
         self.decrement_inventory_s()
         self.save()
 
+        # wakes the import scheduler of the app in case the order is waiting
+        # to be imported into Omni, so that it's imported right after its
+        # payment, instead of in the next import cycle (that remains as the
+        # fallback, eg: in case the scheduler is busy with another import)
+        if self.omni_pending:
+            scheduler = getattr(self.owner, "import_scheduler", None)
+            if scheduler:
+                scheduler.awake()
+
     @appier.operation(name="Unmark Paid")
     def unmark_paid_s(self):
         self.status = "waiting_payment"

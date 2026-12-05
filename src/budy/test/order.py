@@ -1323,12 +1323,18 @@ class OrderTest(unittest.TestCase):
             order.pay_s(payment_data=dict(type="simple"), strict=False)
             return order
 
+        # replaces the waking of the import scheduler, so that the orders
+        # that wake it (the ones waiting to be imported) are recorded
+        awakes = []
+        self.app.import_scheduler.awake = lambda: awakes.append(True)
+
         order = create_order()
         order.mark_paid_s()
 
         self.assertEqual(order.paid, True)
         self.assertEqual(order.status, "paid")
         self.assertEqual(order.omni_pending, False)
+        self.assertEqual(awakes, [])
 
         try:
             appier.conf_s("OMNI_BOT_IMPORT", True)
@@ -1341,6 +1347,7 @@ class OrderTest(unittest.TestCase):
             self.assertEqual(order.omni_pending, True)
             self.assertEqual(order.omni_attempts, 0)
             self.assertEqual(order.reload().omni_pending, True)
+            self.assertEqual(awakes, [True])
 
             order.unmark_paid_s()
 
@@ -1354,6 +1361,18 @@ class OrderTest(unittest.TestCase):
 
             self.assertEqual(order.paid, True)
             self.assertEqual(order.omni_pending, False)
+            self.assertEqual(awakes, [True])
+
+            # verifies that an app with no import scheduler (eg: one that
+            # runs no bots) still marks the order to be imported
+            del self.app.import_scheduler
+
+            order = create_order()
+            order.mark_paid_s()
+
+            self.assertEqual(order.paid, True)
+            self.assertEqual(order.omni_pending, True)
+            self.assertEqual(awakes, [True])
         finally:
             appier.conf_r("OMNI_BOT_IMPORT")
 
