@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-* Import into Omni of an order that can't be invoiced refused before its sale is created, leaving no sale behind in Omni
+* Import into Omni of an order that can't be invoiced refused before its sale is created, leaving no sale behind in Omni - [#65](https://github.com/hivesolutions/budy/issues/65)
+* Marking an order as paid from the store orders page restricted to the accounts of that store - [#65](https://github.com/hivesolutions/budy/issues/65)
 
 ## [0.14.0] - 2026-10-14
 
