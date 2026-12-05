@@ -1203,6 +1203,50 @@ class OrderTest(unittest.TestCase):
 
         self.assertEqual(product.quantity_hand, 3.0)
 
+    def test_verify_store_account(self):
+        store = budy.Store(name="store", currency_code="EUR")
+        store.save()
+
+        other = budy.Store(name="other", currency_code="EUR")
+        other.save()
+
+        def create_account(username, store=None):
+            account = budy.BudyAccount(
+                username=username,
+                email="%s@account.com" % username,
+                password="password",
+                password_confirm="password",
+                store=store,
+            )
+            account.save()
+            return account
+
+        order = budy.Order()
+        order.store = store
+        order.save()
+
+        self.assertRaises(
+            appier.AssertionError, lambda: order.verify_store_account(None)
+        )
+        self.assertRaises(
+            appier.AssertionError,
+            lambda: order.verify_store_account(create_account("customer")),
+        )
+        self.assertRaises(
+            appier.AssertionError,
+            lambda: order.verify_store_account(create_account("other", store=other)),
+        )
+
+        account = create_account("account", store=store)
+        order.verify_store_account(account)
+
+        order.store = None
+        order.save()
+
+        self.assertRaises(
+            appier.AssertionError, lambda: order.verify_store_account(account)
+        )
+
     def test_mark_paid_s(self):
         product = budy.Product(
             short_description="product", gender="Male", price=10.0, quantity_hand=5.0

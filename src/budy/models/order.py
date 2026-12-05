@@ -989,6 +989,12 @@ class Order(bundle.Bundle):
         appier.verify(self.account.username == account.username)
         appier.verify(self.account.email == account.email)
 
+    def verify_store_account(self, account):
+        appier.verify(not account == None)
+        appier.verify(not account.store == None)
+        appier.verify(not self.store == None)
+        appier.verify(self.store.id == account.store.id)
+
     def verify_store(self):
         """
         Verifies that the store associated with the order contains
