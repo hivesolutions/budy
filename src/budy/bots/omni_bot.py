@@ -28,7 +28,6 @@ __copyright__ = "Copyright (c) 2008-2024 Hive Solutions Lda."
 __license__ = "Apache License, Version 2.0"
 """ The license for the module """
 
-import commons
 import traceback
 
 import appier
@@ -65,11 +64,11 @@ class OmniBot(base.Bot):
     def tick(self):
         if not self.enabled:
             return
+        if self.auto_import:
+            self.import_orders()
         self.sync_products()
         self.fix_products()
         self.gc_products()
-        if self.auto_import:
-            self.import_orders()
 
     def sync_products(self):
         self.logger.info("Starting Omni sync ...")
@@ -252,25 +251,35 @@ class OmniBot(base.Bot):
                 object_ids.append(object_id)
 
     def import_orders_db(self):
-        # retrieves the (paid) orders waiting to be imported into Omni,
-        # returning immediately in case there's none, avoiding any request
-        orders = budy.Order.find_e(omni_pending=True)
-        if not orders:
+        # verifies if there's any (paid) order waiting to be imported into
+        # Omni, returning immediately in case there's none, avoiding any
+        # request and the loading of the orders
+        pending = budy.Order.get(omni_pending=True, raise_e=False)
+        if not pending:
             return
 
-        self.logger.info("Importing %d orders into Omni ..." % len(orders))
-
         # retrieves the invoice threshold of Omni once for every order,
-        # skipping the import in case it can't be retrieved (eg: Omni is
-        # down), so that it's tried again in the next run, with no failed
-        # attempt counted for the orders, as their documents depend on it
+        # skipping the import in case it can't be retrieved, so that it's
+        # tried again in the next run, with no failed attempt counted for
+        # the orders, as their documents depend on it, the failures that
+        # won't go away by themselves (eg: missing permissions) being
+        # logged as errors and the other ones (eg: Omni is down) as warnings
         try:
             threshold = self.get_threshold()
         except Exception as exception:
-            self.logger.warn(
-                "Problem retrieving the invoice threshold - %s ..." % exception
-            )
+            if self.is_permanent(exception):
+                self.logger.error(
+                    "Problem retrieving the invoice threshold - %s ..." % exception
+                )
+            else:
+                self.logger.warn(
+                    "Problem retrieving the invoice threshold - %s ..." % exception
+                )
             return
+
+        orders = budy.Order.find_e(omni_pending=True)
+
+        self.logger.info("Importing %d orders into Omni ..." % len(orders))
 
         for order in orders:
             self.import_order_safe(order, threshold=threshold)
@@ -415,26 +424,39 @@ class OmniBot(base.Bot):
             parent.save()
 
     def import_order_safe(self, order, threshold=None):
+        # reloads the order right before its import, as it may have changed
+        # since the start of the run (eg: canceled or no longer paid), so
+        # that it's skipped in case it's no longer waiting to be imported
+        order = order.reload()
+        if not order.omni_pending or not order.paid:
+            return
+
         try:
-            order.import_omni_s(invoice=True, threshold=threshold)
+            order.import_omni_s(invoice=True, threshold=threshold, read_threshold=False)
         except Exception as exception:
+            # skips the order with no failed attempt counted in case another
+            # import of it is running (eg: by hand), to be tried again (in
+            # case it's still waiting to be imported) in the next run
+            if getattr(exception, "code", None) == 409:
+                self.logger.info(
+                    "Skipping order %s, already being imported ..." % order.reference
+                )
+                return
+
             # counts the failed attempt of the order (that remains paid),
             # giving up on its automatic import once the maximum number of
             # attempts is reached (eg: a product not imported from Omni),
             # so that it's imported by hand instead of failing forever
-            attempts = order.meta.get("omni_attempts", 0) + 1
-            order.meta["omni_attempts"] = attempts
-            if attempts >= self.attempts:
-                order.omni_pending = False
+            given_up = order.fail_omni_s(self.attempts)
+            if given_up:
                 self.logger.error(
                     "Problem importing order %s, giving up after %d attempts - %s ..."
-                    % (order.reference, attempts, exception)
+                    % (order.reference, order.omni_attempts, exception)
                 )
             else:
                 self.logger.warn(
                     "Problem importing order %s - %s ..." % (order.reference, exception)
                 )
-            order.save()
             lines = traceback.format_exc().splitlines()
             for line in lines:
                 self.logger.info(line)
@@ -455,14 +477,16 @@ class OmniBot(base.Bot):
         return omni.OmniError
 
     def get_threshold(self):
-        # retrieves the configuration of Omni (granted to the admins only)
-        # and the invoice threshold among its settings, none when it's empty
-        # (or unknown), meaning that the money sale slip is always issued
         api = self.get_api()
-        configuration = api.get_configuration()
-        for setting in configuration["settings"]:
-            if not setting["key"] == "invoice-threshold":
-                continue
-            value = setting["value"]
-            return commons.Decimal(value) if value else None
-        return None
+        return budy.Order.get_omni_threshold(api)
+
+    def is_permanent(self, exception):
+        # verifies if the provided exception is one of the failures that
+        # won't go away by themselves, as the ones of the code (eg: an omni-api
+        # with no configuration API or a malformed value) and the ones of the
+        # HTTP request (eg: missing permissions), that wrap the HTTP error
+        if isinstance(exception, (AttributeError, KeyError, TypeError, ValueError)):
+            return True
+        error = getattr(exception, "error", exception)
+        code = getattr(error, "code", None)
+        return code in (401, 403, 404)

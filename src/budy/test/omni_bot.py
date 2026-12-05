@@ -28,7 +28,6 @@ __copyright__ = "Copyright (c) 2008-2024 Hive Solutions Lda."
 __license__ = "Apache License, Version 2.0"
 """ The license for the module """
 
-
 import commons
 import logging
 import unittest
@@ -68,7 +67,7 @@ class OmniBotTest(unittest.TestCase):
         bot.auto_import = True
         bot.tick()
 
-        self.assertEqual(calls, ["sync", "fix", "gc", "sync", "fix", "gc", "import"])
+        self.assertEqual(calls, ["sync", "fix", "gc", "import", "sync", "fix", "gc"])
 
     def test_import_orders(self):
         product = self._create_product()
@@ -139,7 +138,7 @@ class OmniBotTest(unittest.TestCase):
         self.assertEqual(order.status, "paid")
         self.assertEqual(order.paid, True)
         self.assertEqual(order.omni_pending, True)
-        self.assertEqual(order.meta["omni_attempts"], 1)
+        self.assertEqual(order.omni_attempts, 1)
 
         # the import is given up once the maximum number of attempts is
         # reached, the order being left to be imported by hand
@@ -148,7 +147,7 @@ class OmniBotTest(unittest.TestCase):
 
         self.assertEqual(len(payloads), 2)
         self.assertEqual(order.omni_pending, False)
-        self.assertEqual(order.meta["omni_attempts"], 2)
+        self.assertEqual(order.omni_attempts, 2)
 
         bot.import_orders()
 
@@ -156,7 +155,7 @@ class OmniBotTest(unittest.TestCase):
         self.assertEqual(invoices, [])
         self.assertEqual(slips, [])
 
-    def test_import_orders_threshold(self):
+    def test_import_orders_unavailable(self):
         product = self._create_product()
         api, payloads, invoices, slips = self._build_api(threshold="5")
 
@@ -181,28 +180,104 @@ class OmniBotTest(unittest.TestCase):
 
         self.assertEqual(len(payloads), 0)
         self.assertEqual(order.omni_pending, True)
-        self.assertEqual(order.meta.get("omni_attempts", None), None)
+        self.assertEqual(order.omni_attempts, 0)
+
+        # the same for a failure that won't go away by itself (eg: an older
+        # omni-api with no configuration API), logged as an error
+        def get_configuration():
+            raise AttributeError("get_configuration")
+
+        api["get_configuration"] = get_configuration
+        bot.import_orders()
+        order = order.reload()
+
+        self.assertEqual(len(payloads), 0)
+        self.assertEqual(order.omni_pending, True)
+        self.assertEqual(order.omni_attempts, 0)
+
+    def test_import_orders_locked(self):
+        product = self._create_product()
+        api, payloads, invoices, slips = self._build_api(threshold="5")
+
+        bot = budy.OmniBot(owner=self.app, auto_import=True, attempts=1)
+        bot.api = api
+
+        try:
+            appier.conf_s("OMNI_BOT_IMPORT", True)
+            order = self._create_order(product)
+        finally:
+            appier.conf_r("OMNI_BOT_IMPORT")
+
+        # an order being imported by another import (eg: by hand) is skipped
+        # with no attempt counted, remaining waiting to be imported
+        other = order.reload()
+        other._lock_omni()
+        bot.import_orders()
+        order = order.reload()
+
+        self.assertEqual(len(payloads), 0)
+        self.assertEqual(order.omni_pending, True)
+        self.assertEqual(order.omni_attempts, 0)
+
+        # once the other import releases the lock, the order is imported
+        other._unlock_omni()
+        bot.import_orders()
+        order = order.reload()
+
+        self.assertEqual(len(payloads), 1)
+        self.assertEqual(invoices, [1])
+        self.assertEqual(order.omni_pending, False)
+
+    def test_import_order_safe(self):
+        product = self._create_product()
+        api, payloads, invoices, slips = self._build_api(threshold="5")
+
+        bot = budy.OmniBot(owner=self.app, auto_import=True)
+        bot.api = api
+
+        try:
+            appier.conf_s("OMNI_BOT_IMPORT", True)
+            order = self._create_order(product)
+        finally:
+            appier.conf_r("OMNI_BOT_IMPORT")
+
+        # an order that changed since it was loaded (eg: no longer paid)
+        # is reloaded and skipped, with no sale created in Omni
+        other = order.reload()
+        other.unmark_paid_s()
+        bot.import_order_safe(order, threshold=commons.Decimal("5"))
+
+        self.assertEqual(len(payloads), 0)
+        self.assertEqual(order.reload().paid, False)
 
     def test_get_threshold(self):
         bot = budy.OmniBot(owner=self.app)
+        bot.api, _payloads, _invoices, _slips = self._build_api(threshold="1000.50")
 
-        for value, expected in (
-            ("1000.50", 1000.5),
-            ("0", 0.0),
-            (None, None),
-        ):
-            bot.api, _payloads, _invoices, _slips = self._build_api(threshold=value)
-            threshold = bot.get_threshold()
+        self.assertEqual(bot.get_threshold(), 1000.5)
 
-            self.assertEqual(threshold, expected)
-            if not expected == None:
-                self.assertEqual(isinstance(threshold, commons.Decimal), True)
-
-        bot.api = appier.MockObject(
-            get_configuration=lambda: dict(flags=[], settings=[])
-        )
+        bot.api, _payloads, _invoices, _slips = self._build_api(threshold=None)
 
         self.assertEqual(bot.get_threshold(), None)
+
+    def test_is_permanent(self):
+        bot = budy.OmniBot(owner=self.app)
+
+        forbidden = appier.OperationalError(message="Omni refused the request")
+        forbidden.error = appier.MockObject(code=403)
+
+        self.assertEqual(bot.is_permanent(AttributeError("get_configuration")), True)
+        self.assertEqual(bot.is_permanent(ValueError("1,5")), True)
+        self.assertEqual(bot.is_permanent(forbidden), True)
+        self.assertEqual(
+            bot.is_permanent(appier.OperationalError(message="Not found", code=404)),
+            True,
+        )
+        self.assertEqual(
+            bot.is_permanent(appier.OperationalError(message="Omni is unavailable")),
+            False,
+        )
+        self.assertEqual(bot.is_permanent(Exception("timed out")), False)
 
     def _create_product(self):
         product = budy.Product(

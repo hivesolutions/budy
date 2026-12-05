@@ -29,6 +29,7 @@ __license__ = "Apache License, Version 2.0"
 """ The license for the module """
 
 import json
+import time
 import commons
 import logging
 import unittest
@@ -1203,6 +1204,50 @@ class OrderTest(unittest.TestCase):
 
         self.assertEqual(product.quantity_hand, 3.0)
 
+    def test_get_omni_threshold(self):
+        def build_api(value):
+            return appier.MockObject(
+                get_configuration=lambda: dict(
+                    flags=[],
+                    settings=[
+                        dict(
+                            key="pos-default-payment",
+                            type="enum",
+                            value="cash",
+                            source="default",
+                            secret=False,
+                        ),
+                        dict(
+                            key="invoice-threshold",
+                            type="decimal",
+                            value=value,
+                            source="setting",
+                            secret=False,
+                        ),
+                    ],
+                )
+            )
+
+        threshold = budy.Order.get_omni_threshold(build_api("1000.50"))
+
+        self.assertEqual(threshold, 1000.5)
+        self.assertEqual(isinstance(threshold, commons.Decimal), True)
+
+        threshold = budy.Order.get_omni_threshold(build_api("0"))
+
+        self.assertEqual(threshold, 0.0)
+        self.assertEqual(isinstance(threshold, commons.Decimal), True)
+
+        self.assertEqual(budy.Order.get_omni_threshold(build_api(None)), None)
+
+        api = appier.MockObject(get_configuration=lambda: dict(flags=[], settings=[]))
+
+        self.assertEqual(budy.Order.get_omni_threshold(api), None)
+
+        self.assertRaises(
+            ValueError, lambda: budy.Order.get_omni_threshold(build_api("1,5"))
+        )
+
     def test_verify_store_account(self):
         store = budy.Store(name="store", currency_code="EUR")
         store.save()
@@ -1289,10 +1334,12 @@ class OrderTest(unittest.TestCase):
             appier.conf_s("OMNI_BOT_IMPORT", True)
 
             order = create_order()
+            order.omni_attempts = 3
             order.mark_paid_s()
 
             self.assertEqual(order.paid, True)
             self.assertEqual(order.omni_pending, True)
+            self.assertEqual(order.omni_attempts, 0)
             self.assertEqual(order.reload().omni_pending, True)
 
             order.unmark_paid_s()
@@ -1309,6 +1356,54 @@ class OrderTest(unittest.TestCase):
             self.assertEqual(order.omni_pending, False)
         finally:
             appier.conf_r("OMNI_BOT_IMPORT")
+
+    def test_mark_canceled_s(self):
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, quantity_hand=10.0
+        )
+        product.meta = dict(object_id=100)
+        product.save()
+
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
+
+        def create_order():
+            order = budy.Order()
+            order.save()
+
+            order_line = budy.OrderLine(quantity=1.0)
+            order_line.product = product
+            order_line.save()
+            order.add_line_s(order_line)
+
+            order.shipping_address = address
+            order.billing_address = address
+            order.email = "username@email.com"
+            order.save()
+
+            order.pay_s(payment_data=dict(type="simple"), strict=False)
+            order.mark_paid_s()
+            return order
+
+        try:
+            appier.conf_s("OMNI_BOT_IMPORT", True)
+            order = create_order()
+        finally:
+            appier.conf_r("OMNI_BOT_IMPORT")
+
+        self.assertEqual(order.omni_pending, True)
+
+        order.mark_canceled_s()
+
+        self.assertEqual(order.status, "canceled")
+        self.assertEqual(order.paid, True)
+        self.assertEqual(order.omni_pending, False)
+        self.assertEqual(order.reload().omni_pending, False)
 
     def test_import_omni_s(self):
         product = budy.Product(short_description="product", gender="Male", price=10.0)
@@ -1335,6 +1430,7 @@ class OrderTest(unittest.TestCase):
             list_sales=lambda *args, **kwargs: [],
             list_customers=lambda *args, **kwargs: [],
             create_sale=create_sale,
+            get_configuration=lambda: dict(flags=[], settings=[]),
             issue_money_sale_slip_sale=lambda object_id, metadata=None: slips.append(
                 (object_id, metadata)
             ),
@@ -1448,18 +1544,36 @@ class OrderTest(unittest.TestCase):
             return order
 
         payloads = []
+        totals = []
+        thresholds = [None]
         invoices = []
         slips = []
 
         def create_sale(payload):
             payloads.append(payload)
-            return dict(object_id=len(payloads), identifier="1/%d" % len(payloads))
+            return dict(
+                object_id=len(payloads),
+                identifier="1/%d" % len(payloads),
+                price_vat=totals.pop(0) if totals else None,
+            )
 
         self.app.omni_api = appier.MockObject(
             base_url="http://localhost/",
             list_sales=lambda *args, **kwargs: [],
             list_customers=lambda *args, **kwargs: [],
             create_sale=create_sale,
+            get_configuration=lambda: dict(
+                flags=[],
+                settings=[
+                    dict(
+                        key="invoice-threshold",
+                        type="decimal",
+                        value=thresholds[0],
+                        source="setting",
+                        secret=False,
+                    )
+                ],
+            ),
             issue_invoice_sale=lambda object_id, metadata=None: invoices.append(
                 object_id
             ),
@@ -1468,13 +1582,16 @@ class OrderTest(unittest.TestCase):
             ),
         )
 
-        # an order above the threshold is invoiced, the order being unmarked
-        # as waiting to be imported into Omni
+        # an order above the provided threshold is invoiced, the order being
+        # unmarked as waiting to be imported into Omni
         order = create_order()
         order.omni_pending = True
         order.save()
         order.import_omni_s(
-            invoice=True, sync_prices=False, threshold=commons.Decimal("5")
+            invoice=True,
+            sync_prices=False,
+            threshold=commons.Decimal("5"),
+            read_threshold=False,
         )
 
         self.assertEqual(order.payable, 10.0)
@@ -1482,16 +1599,20 @@ class OrderTest(unittest.TestCase):
         self.assertEqual(slips, [])
         self.assertEqual(order.status, "invoiced")
         self.assertEqual(order.omni_pending, False)
+        self.assertEqual(order.reload().status, "invoiced")
         self.assertEqual(order.reload().omni_pending, False)
 
         # an order not above the threshold, or with no threshold (an empty
         # one in Omni), gets the money sale slip
         order = create_order()
         order.import_omni_s(
-            invoice=True, sync_prices=False, threshold=commons.Decimal("10")
+            invoice=True,
+            sync_prices=False,
+            threshold=commons.Decimal("10"),
+            read_threshold=False,
         )
         order = create_order()
-        order.import_omni_s(invoice=True, sync_prices=False)
+        order.import_omni_s(invoice=True, sync_prices=False, read_threshold=False)
 
         self.assertEqual(invoices, [1])
         self.assertEqual(slips, [2, 3])
@@ -1499,10 +1620,46 @@ class OrderTest(unittest.TestCase):
         # a zero threshold invoices every order with a total
         order = create_order()
         order.import_omni_s(
-            invoice=True, sync_prices=False, threshold=commons.Decimal("0")
+            invoice=True,
+            sync_prices=False,
+            threshold=commons.Decimal("0"),
+            read_threshold=False,
         )
 
         self.assertEqual(invoices, [1, 4])
+
+        # the threshold of Omni is read in case none is provided (as by an
+        # import by hand), so that it issues the same document
+        thresholds[0] = "5"
+        order = create_order()
+        order.import_omni_s(invoice=True, sync_prices=False)
+        thresholds[0] = None
+        order = create_order()
+        order.import_omni_s(invoice=True, sync_prices=False)
+
+        self.assertEqual(invoices, [1, 4, 5])
+        self.assertEqual(slips, [2, 3, 6])
+
+        # the total of the sale in Omni is the one compared (as its POS does)
+        # instead of the one of the order, when Omni returns it
+        totals.extend([20.0, 5.0])
+        order = create_order()
+        order.import_omni_s(
+            invoice=True,
+            sync_prices=False,
+            threshold=commons.Decimal("15"),
+            read_threshold=False,
+        )
+        order = create_order()
+        order.import_omni_s(
+            invoice=True,
+            sync_prices=False,
+            threshold=commons.Decimal("8"),
+            read_threshold=False,
+        )
+
+        self.assertEqual(invoices, [1, 4, 5, 7])
+        self.assertEqual(slips, [2, 3, 6, 8])
 
         # an order that can't be invoiced (eg: already sent) is refused before
         # its sale is created in Omni, leaving no sale behind
@@ -1513,8 +1670,287 @@ class OrderTest(unittest.TestCase):
             appier.AssertionError,
             lambda: order.import_omni_s(invoice=True, sync_prices=False),
         )
-        self.assertEqual(len(payloads), 4)
+        self.assertEqual(len(payloads), 8)
         self.assertEqual(order.meta.get("omni_sale", None), None)
+
+    def test_import_omni_s_resume(self):
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, quantity_hand=10.0
+        )
+        product.meta = dict(object_id=100)
+        product.save()
+
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
+
+        def create_order():
+            order = budy.Order()
+            order.save()
+
+            order_line = budy.OrderLine(quantity=1.0)
+            order_line.product = product
+            order_line.save()
+            order.add_line_s(order_line)
+
+            order.shipping_address = address
+            order.billing_address = address
+            order.email = "username@email.com"
+            order.save()
+
+            order.pay_s(payment_data=dict(type="simple"), strict=False)
+            order.mark_paid_s()
+            return order
+
+        payloads = []
+        sales = dict()
+        failures = [True]
+        slips = []
+
+        def create_sale(payload):
+            payloads.append(payload)
+            sale = dict(object_id=len(payloads), identifier="1/%d" % len(payloads))
+            sales[sale["object_id"]] = sale
+            return dict(sale)
+
+        def issue_money_sale_slip_sale(object_id, metadata=None):
+            if failures:
+                failures.pop()
+                raise appier.OperationalError(message="Problem issuing the document")
+            slips.append(object_id)
+            sales[object_id]["money_sale_slip"] = dict(identifier="MS/%d" % object_id)
+
+        self.app.omni_api = appier.MockObject(
+            base_url="http://localhost/",
+            list_sales=lambda *args, **kwargs: [],
+            list_customers=lambda *args, **kwargs: [],
+            create_sale=create_sale,
+            get_sale=lambda object_id: dict(sales[object_id]),
+            get_configuration=lambda: dict(flags=[], settings=[]),
+            issue_money_sale_slip_sale=issue_money_sale_slip_sale,
+        )
+
+        # a failure to issue the document leaves the order paid and linked
+        # to its sale in Omni, with its lock released
+        order = create_order()
+
+        self.assertRaises(
+            appier.OperationalError,
+            lambda: order.import_omni_s(invoice=True, sync_prices=False),
+        )
+
+        order = order.reload()
+
+        self.assertEqual(len(payloads), 1)
+        self.assertEqual(order.status, "paid")
+        self.assertEqual(order.meta["omni_sale"], 1)
+        self.assertEqual(order.meta.get("omni_timestamp", None), None)
+        self.assertEqual(order.omni_lock, 0.0)
+
+        # the import is resumed on that sale, issuing its document with no
+        # other sale created in Omni
+        order.import_omni_s(invoice=True, sync_prices=False)
+
+        self.assertEqual(len(payloads), 1)
+        self.assertEqual(slips, [1])
+        self.assertEqual(order.status, "invoiced")
+        self.assertNotEqual(order.meta.get("omni_timestamp", None), None)
+
+        # a resumed import whose document was already issued (but not
+        # recorded) issues no other document
+        order = create_order()
+        sale = create_sale(dict())
+        sales[sale["object_id"]]["money_sale_slip"] = dict(identifier="MS/2")
+        order.meta["omni_sale"] = sale["object_id"]
+        order.save()
+        order.import_omni_s(invoice=True, sync_prices=False)
+
+        self.assertEqual(len(payloads), 2)
+        self.assertEqual(slips, [1])
+        self.assertEqual(order.status, "invoiced")
+        self.assertEqual(order.meta["omni_sale_identifier"], "1/2")
+
+    def test_import_omni_s_lock(self):
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, quantity_hand=10.0
+        )
+        product.meta = dict(object_id=100)
+        product.save()
+
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
+
+        def create_order():
+            order = budy.Order()
+            order.save()
+
+            order_line = budy.OrderLine(quantity=1.0)
+            order_line.product = product
+            order_line.save()
+            order.add_line_s(order_line)
+
+            order.shipping_address = address
+            order.billing_address = address
+            order.email = "username@email.com"
+            order.save()
+
+            order.pay_s(payment_data=dict(type="simple"), strict=False)
+            order.mark_paid_s()
+            return order
+
+        payloads = []
+
+        def create_sale(payload):
+            payloads.append(payload)
+            return dict(object_id=len(payloads), identifier="1/%d" % len(payloads))
+
+        self.app.omni_api = appier.MockObject(
+            base_url="http://localhost/",
+            list_sales=lambda *args, **kwargs: [],
+            list_customers=lambda *args, **kwargs: [],
+            create_sale=create_sale,
+        )
+
+        # an order locked by another import of it (another instance of it,
+        # eg: of the Omni bot) is refused, with no sale created in Omni
+        order = create_order()
+        other = order.reload()
+        other._lock_omni()
+
+        try:
+            order.import_omni_s(sync_prices=False)
+        except appier.OperationalError as exception:
+            self.assertEqual(exception.code, 409)
+        else:
+            self.fail("import of a locked order not refused")
+
+        self.assertEqual(len(payloads), 0)
+
+        # once the lock is released the order is imported, releasing its
+        # own lock, and keeping the changes made to the order meanwhile by
+        # another instance of it (eg: by an admin)
+        other._unlock_omni()
+        other.tracking_number = "TRACK"
+        other.save()
+        order.import_omni_s(sync_prices=False)
+        order = order.reload()
+
+        self.assertEqual(len(payloads), 1)
+        self.assertEqual(order.omni_lock, 0.0)
+        self.assertEqual(order.tracking_number, "TRACK")
+        self.assertEqual(order.meta["omni_sale"], 1)
+
+        # a stale lock (eg: as the process that held it was killed) is taken
+        # by another import
+        order = create_order()
+        order._set_fields(omni_lock=time.time() - budy.models.order.OMNI_TIMEOUT - 1.0)
+        order.import_omni_s(sync_prices=False)
+
+        self.assertEqual(len(payloads), 2)
+        self.assertEqual(order.reload().omni_lock, 0.0)
+
+        # a lock taken by another import between the reading of the lock and
+        # its setting (a race between two imports) is refused
+        order = create_order()
+        store = order._get_store()
+        find_one = store.find_one
+
+        def find_one_race(*args, **kwargs):
+            model = find_one(*args, **kwargs)
+            store.find_and_modify(
+                {"_id": order._id, "omni_lock": 0.0},
+                {"$max": {"omni_lock": time.time()}},
+            )
+            return model
+
+        store.find_one = find_one_race
+        budy.Order._get_store = lambda self: store
+        try:
+            self.assertRaises(
+                appier.OperationalError, lambda: order.import_omni_s(sync_prices=False)
+            )
+        finally:
+            del budy.Order._get_store
+            store.find_one = find_one
+
+        self.assertEqual(len(payloads), 2)
+        self.assertNotEqual(order.reload().omni_lock, 0.0)
+
+        # an import whose (stale) lock was taken by another import doesn't
+        # release the lock of that other import
+        order = create_order()
+        order._lock_omni()
+        order._set_fields(omni_lock=time.time() - budy.models.order.OMNI_TIMEOUT - 1.0)
+        other = order.reload()
+        other._lock_omni()
+        order._unlock_omni()
+
+        self.assertEqual(order.reload().omni_lock, other.omni_lock)
+
+    def test_fail_omni_s(self):
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, quantity_hand=10.0
+        )
+        product.meta = dict(object_id=100)
+        product.save()
+
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
+
+        def create_order():
+            order = budy.Order()
+            order.save()
+
+            order_line = budy.OrderLine(quantity=1.0)
+            order_line.product = product
+            order_line.save()
+            order.add_line_s(order_line)
+
+            order.shipping_address = address
+            order.billing_address = address
+            order.email = "username@email.com"
+            order.save()
+
+            order.pay_s(payment_data=dict(type="simple"), strict=False)
+            order.mark_paid_s()
+            return order
+
+        try:
+            appier.conf_s("OMNI_BOT_IMPORT", True)
+            order = create_order()
+        finally:
+            appier.conf_r("OMNI_BOT_IMPORT")
+
+        other = order.reload()
+        other.tracking_number = "TRACK"
+        other.save()
+
+        self.assertEqual(order.fail_omni_s(3), False)
+        self.assertEqual(order.omni_attempts, 1)
+        self.assertEqual(order.omni_pending, True)
+        self.assertEqual(order.fail_omni_s(3), False)
+        self.assertEqual(order.fail_omni_s(3), True)
+
+        order = order.reload()
+
+        self.assertEqual(order.omni_attempts, 3)
+        self.assertEqual(order.omni_pending, False)
+        self.assertEqual(order.paid, True)
+        self.assertEqual(order.tracking_number, "TRACK")
 
     def test__build_notes(self):
         product = budy.Product(short_description="product", gender="Male", price=10.0)
