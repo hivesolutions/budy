@@ -168,6 +168,16 @@ class Order(bundle.Bundle):
         have been decrement according to current order's lines""",
     )
 
+    omni_pending = appier.field(
+        type=bool,
+        index="hashed",
+        initial=False,
+        safe=True,
+        observations="""If the order is waiting to be imported into
+        Omni by the Omni bot, set when the order is paid with the
+        automatic import enabled and unset once it's imported""",
+    )
+
     lines = appier.field(type=appier.references("OrderLine", name="id"), eager=True)
 
     vouchers = appier.field(type=appier.references("Voucher", name="id"), eager=True)
@@ -1023,6 +1033,14 @@ class Order(bundle.Bundle):
         self.status = "paid"
         self.paid = True
         self.date = time.time()
+
+        # marks the order to be imported into Omni by the Omni bot in case
+        # the automatic import is enabled and the order was never imported,
+        # so that only the orders paid from then on are imported
+        auto_import = appier.conf("OMNI_BOT_IMPORT", False, cast=bool)
+        if auto_import and not self.meta.get("omni_timestamp", None):
+            self.omni_pending = True
+
         self.set_reference_f_s()
         self.decrement_inventory_s()
         self.save()
@@ -1031,6 +1049,7 @@ class Order(bundle.Bundle):
     def unmark_paid_s(self):
         self.status = "waiting_payment"
         self.paid = False
+        self.omni_pending = False
         self.increment_inventory_s()
         self.save()
 
@@ -1184,7 +1203,12 @@ class Order(bundle.Bundle):
         level=2,
     )
     def import_omni_s(
-        self, invoice=False, strict=True, sync_prices=True, use_discount=True
+        self,
+        invoice=False,
+        strict=True,
+        sync_prices=True,
+        use_discount=True,
+        threshold=None,
     ):
         api = self.owner.get_omni_api()
         appier.verify(self.paid, message="Order is not yet paid")
@@ -1195,6 +1219,12 @@ class Order(bundle.Bundle):
         omni_timestamp = self.meta.get("omni_timestamp", None)
         if strict and omni_timestamp:
             raise appier.OperationalError(message="Order already imported in Omni")
+
+        # verifies that the current order is "invoiceable" before the sale
+        # is created in Omni, so that a refused order leaves no sale behind
+        # (that would be refused as a duplicate by any later import)
+        if invoice and strict:
+            self.verify_invoiced()
 
         # retrieves via configuration the store from which the
         # sale is going to be performed (affects inventory)
@@ -1452,19 +1482,18 @@ class Order(bundle.Bundle):
                 self.logger.warn(str(exception.error._data))
             raise
 
-        # in case an invoice was requested then a proper money sale
-        # slip must be generated for the target sale
+        # in case an invoice was requested then a proper fiscal document
+        # must be generated for the target sale
         if invoice:
-            # verifies that the current order is "invoiceable" so that
-            # no inconsistent information is going to be "created"
-            if strict:
-                self.verify_invoiced()
-
-            # issues the money sale slip in the Omni system, this is
-            # an expensive server-to-server operation
-            api.issue_money_sale_slip_sale(
-                sale["object_id"], metadata=dict(notes=self._build_notes())
-            )
+            # issues the invoice in case the order's total is above the
+            # provided invoice threshold of Omni (as its POS does) and the
+            # money sale slip otherwise (always with no threshold), this
+            # is an expensive server-to-server operation
+            metadata = dict(notes=self._build_notes())
+            if not threshold == None and self.payable > threshold:
+                api.issue_invoice_sale(sale["object_id"], metadata=metadata)
+            else:
+                api.issue_money_sale_slip_sale(sale["object_id"], metadata=metadata)
 
             # "marks" the current order as invoiced, properly avoiding
             # any duplicated invoicing operations
@@ -1479,6 +1508,10 @@ class Order(bundle.Bundle):
             omni_sale_identifier=sale["identifier"],
             omni_url=api.base_url + "omni_sam/sales/%s" % sale["object_id"],
         )
+
+        # unmarks the order as waiting to be imported into Omni, as it's
+        # now imported (eg: by hand), so that the Omni bot no longer does it
+        self.omni_pending = False
         self.save()
 
     @appier.operation(

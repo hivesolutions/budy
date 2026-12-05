@@ -1203,6 +1203,69 @@ class OrderTest(unittest.TestCase):
 
         self.assertEqual(product.quantity_hand, 3.0)
 
+    def test_mark_paid_s(self):
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, quantity_hand=5.0
+        )
+        product.save()
+
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
+
+        def create_order():
+            order = budy.Order()
+            order.save()
+
+            order_line = budy.OrderLine(quantity=1.0)
+            order_line.product = product
+            order_line.save()
+            order.add_line_s(order_line)
+
+            order.shipping_address = address
+            order.billing_address = address
+            order.email = "username@email.com"
+            order.save()
+
+            order.pay_s(payment_data=dict(type="simple"), strict=False)
+            return order
+
+        order = create_order()
+        order.mark_paid_s()
+
+        self.assertEqual(order.paid, True)
+        self.assertEqual(order.status, "paid")
+        self.assertEqual(order.omni_pending, False)
+
+        try:
+            appier.conf_s("OMNI_BOT_IMPORT", True)
+
+            order = create_order()
+            order.mark_paid_s()
+
+            self.assertEqual(order.paid, True)
+            self.assertEqual(order.omni_pending, True)
+            self.assertEqual(order.reload().omni_pending, True)
+
+            order.unmark_paid_s()
+
+            self.assertEqual(order.paid, False)
+            self.assertEqual(order.omni_pending, False)
+
+            order = create_order()
+            order.meta["omni_timestamp"] = 1.0
+            order.save()
+            order.mark_paid_s()
+
+            self.assertEqual(order.paid, True)
+            self.assertEqual(order.omni_pending, False)
+        finally:
+            appier.conf_r("OMNI_BOT_IMPORT")
+
     def test_import_omni_s(self):
         product = budy.Product(short_description="product", gender="Male", price=10.0)
         product.meta = dict(object_id=100)
@@ -1306,6 +1369,108 @@ class OrderTest(unittest.TestCase):
         )
         self.assertEqual(len(slips), 2)
         self.assertEqual(slips[1], (3, dict(notes="Budy order - BD-000001")))
+
+    def test_import_omni_s_threshold(self):
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, quantity_hand=10.0
+        )
+        product.meta = dict(object_id=100)
+        product.save()
+
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
+
+        def create_order():
+            order = budy.Order()
+            order.save()
+
+            order_line = budy.OrderLine(quantity=1.0)
+            order_line.product = product
+            order_line.save()
+            order.add_line_s(order_line)
+
+            order.shipping_address = address
+            order.billing_address = address
+            order.email = "username@email.com"
+            order.save()
+
+            order.pay_s(payment_data=dict(type="simple"), strict=False)
+            order.mark_paid_s()
+            return order
+
+        payloads = []
+        invoices = []
+        slips = []
+
+        def create_sale(payload):
+            payloads.append(payload)
+            return dict(object_id=len(payloads), identifier="1/%d" % len(payloads))
+
+        self.app.omni_api = appier.MockObject(
+            base_url="http://localhost/",
+            list_sales=lambda *args, **kwargs: [],
+            list_customers=lambda *args, **kwargs: [],
+            create_sale=create_sale,
+            issue_invoice_sale=lambda object_id, metadata=None: invoices.append(
+                object_id
+            ),
+            issue_money_sale_slip_sale=lambda object_id, metadata=None: slips.append(
+                object_id
+            ),
+        )
+
+        # an order above the threshold is invoiced, the order being unmarked
+        # as waiting to be imported into Omni
+        order = create_order()
+        order.omni_pending = True
+        order.save()
+        order.import_omni_s(
+            invoice=True, sync_prices=False, threshold=commons.Decimal("5")
+        )
+
+        self.assertEqual(order.payable, 10.0)
+        self.assertEqual(invoices, [1])
+        self.assertEqual(slips, [])
+        self.assertEqual(order.status, "invoiced")
+        self.assertEqual(order.omni_pending, False)
+        self.assertEqual(order.reload().omni_pending, False)
+
+        # an order not above the threshold, or with no threshold (an empty
+        # one in Omni), gets the money sale slip
+        order = create_order()
+        order.import_omni_s(
+            invoice=True, sync_prices=False, threshold=commons.Decimal("10")
+        )
+        order = create_order()
+        order.import_omni_s(invoice=True, sync_prices=False)
+
+        self.assertEqual(invoices, [1])
+        self.assertEqual(slips, [2, 3])
+
+        # a zero threshold invoices every order with a total
+        order = create_order()
+        order.import_omni_s(
+            invoice=True, sync_prices=False, threshold=commons.Decimal("0")
+        )
+
+        self.assertEqual(invoices, [1, 4])
+
+        # an order that can't be invoiced (eg: already sent) is refused before
+        # its sale is created in Omni, leaving no sale behind
+        order = create_order()
+        order.mark_sent_s()
+
+        self.assertRaises(
+            appier.AssertionError,
+            lambda: order.import_omni_s(invoice=True, sync_prices=False),
+        )
+        self.assertEqual(len(payloads), 4)
+        self.assertEqual(order.meta.get("omni_sale", None), None)
 
     def test__build_notes(self):
         product = budy.Product(short_description="product", gender="Male", price=10.0)

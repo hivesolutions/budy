@@ -28,6 +28,7 @@ __copyright__ = "Copyright (c) 2008-2024 Hive Solutions Lda."
 __license__ = "Apache License, Version 2.0"
 """ The license for the module """
 
+import commons
 import traceback
 
 import appier
@@ -40,6 +41,11 @@ RECORDS = 100
 """ The default value for the number of records that are
 going to be retrieved per each HTTP request """
 
+ATTEMPTS = 5
+""" The default value for the maximum number of attempts to
+import an order into Omni, after which its automatic import is
+given up, leaving it to be imported by hand """
+
 
 class OmniBot(base.Bot):
     def __init__(self, *args, **kwargs):
@@ -47,9 +53,13 @@ class OmniBot(base.Bot):
         self.enabled = appier.conf("OMNI_BOT_ENABLED", False, cast=bool)
         self.store = appier.conf("OMNI_BOT_STORE", None, cast=int)
         self.records = appier.conf("OMNI_BOT_RECORDS", RECORDS)
+        self.auto_import = appier.conf("OMNI_BOT_IMPORT", False, cast=bool)
+        self.attempts = appier.conf("OMNI_BOT_ATTEMPTS", ATTEMPTS, cast=int)
         self.enabled = kwargs.get("enabled", self.enabled)
         self.store = kwargs.get("store", self.store)
         self.records = kwargs.get("records", self.records)
+        self.auto_import = kwargs.get("auto_import", self.auto_import)
+        self.attempts = kwargs.get("attempts", self.attempts)
         self.api = None
 
     def tick(self):
@@ -58,6 +68,8 @@ class OmniBot(base.Bot):
         self.sync_products()
         self.fix_products()
         self.gc_products()
+        if self.auto_import:
+            self.import_orders()
 
     def sync_products(self):
         self.logger.info("Starting Omni sync ...")
@@ -76,6 +88,11 @@ class OmniBot(base.Bot):
         self.logger.info("Starting Omni GC ...")
         self.gc_measurements_db()
         self.logger.info("Ended Omni GC")
+
+    def import_orders(self):
+        self.logger.info("Starting Omni import ...")
+        self.import_orders_db()
+        self.logger.info("Ended Omni import")
 
     def sync_products_store(self):
         self.logger.info("Starting syncing of products from store ...")
@@ -234,6 +251,30 @@ class OmniBot(base.Bot):
             else:
                 object_ids.append(object_id)
 
+    def import_orders_db(self):
+        # retrieves the (paid) orders waiting to be imported into Omni,
+        # returning immediately in case there's none, avoiding any request
+        orders = budy.Order.find_e(omni_pending=True)
+        if not orders:
+            return
+
+        self.logger.info("Importing %d orders into Omni ..." % len(orders))
+
+        # retrieves the invoice threshold of Omni once for every order,
+        # skipping the import in case it can't be retrieved (eg: Omni is
+        # down), so that it's tried again in the next run, with no failed
+        # attempt counted for the orders, as their documents depend on it
+        try:
+            threshold = self.get_threshold()
+        except Exception as exception:
+            self.logger.warn(
+                "Problem retrieving the invoice threshold - %s ..." % exception
+            )
+            return
+
+        for order in orders:
+            self.import_order_safe(order, threshold=threshold)
+
     def sync_product_safe(self, merchandise, *args, **kwargs):
         try:
             self.sync_product(merchandise, *args, **kwargs)
@@ -373,6 +414,33 @@ class OmniBot(base.Bot):
             parent.measurements.append(measurement)
             parent.save()
 
+    def import_order_safe(self, order, threshold=None):
+        try:
+            order.import_omni_s(invoice=True, threshold=threshold)
+        except Exception as exception:
+            # counts the failed attempt of the order (that remains paid),
+            # giving up on its automatic import once the maximum number of
+            # attempts is reached (eg: a product not imported from Omni),
+            # so that it's imported by hand instead of failing forever
+            attempts = order.meta.get("omni_attempts", 0) + 1
+            order.meta["omni_attempts"] = attempts
+            if attempts >= self.attempts:
+                order.omni_pending = False
+                self.logger.error(
+                    "Problem importing order %s, giving up after %d attempts - %s ..."
+                    % (order.reference, attempts, exception)
+                )
+            else:
+                self.logger.warn(
+                    "Problem importing order %s - %s ..." % (order.reference, exception)
+                )
+            order.save()
+            lines = traceback.format_exc().splitlines()
+            for line in lines:
+                self.logger.info(line)
+            return
+        self.logger.info("Imported order %s into Omni ..." % order.reference)
+
     def get_api(self):
         import omni
 
@@ -385,3 +453,16 @@ class OmniBot(base.Bot):
         import omni
 
         return omni.OmniError
+
+    def get_threshold(self):
+        # retrieves the configuration of Omni (granted to the admins only)
+        # and the invoice threshold among its settings, none when it's empty
+        # (or unknown), meaning that the money sale slip is always issued
+        api = self.get_api()
+        configuration = api.get_configuration()
+        for setting in configuration["settings"]:
+            if not setting["key"] == "invoice-threshold":
+                continue
+            value = setting["value"]
+            return commons.Decimal(value) if value else None
+        return None
