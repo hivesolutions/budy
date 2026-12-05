@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-*
+* Automatic import into Omni of the orders once paid, with their invoice or money sale slip by the invoice threshold of Omni, behind a setting - [#65](https://github.com/hivesolutions/budy/issues/65)
 
 ### Changed
 
@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-*
+* Import into Omni of an order that can't be invoiced refused before its sale is created, leaving no sale behind in Omni
 
 ## [0.14.0] - 2026-10-14
 
