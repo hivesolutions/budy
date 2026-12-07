@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-*
+* Errors, traces and logs sent to Sentry when its DSN is set - [#50](https://github.com/hivesolutions/appier-extras/issues/50)
 
 ### Changed
 
