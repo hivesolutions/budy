@@ -37,7 +37,11 @@ from budy import bots
 class BudyApp(appier.WebApp):
     def __init__(self, *args, **kwargs):
         appier.WebApp.__init__(
-            self, name="budy", parts=(appier_extras.AdminPart,), *args, **kwargs
+            self,
+            name="budy",
+            parts=(appier_extras.AdminPart, appier_extras.SentryPart),
+            *args,
+            **kwargs
         )
         self.login_route = "base.signin"
         self.login_redirect = "base.index_store"
