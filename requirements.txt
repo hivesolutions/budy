@@ -1,5 +1,5 @@
-appier
-appier-extras
+appier>=1.47.0
+appier-extras>=0.27.0
 commons-py
 jinja2
 pymongo

@@ -61,7 +61,7 @@ setuptools.setup(
             "templates/report/*.tpl",
         ]
     },
-    install_requires=["appier", "appier-extras", "commons-py"],
+    install_requires=["appier>=1.47.0", "appier-extras>=0.27.0", "commons-py"],
     classifiers=[
         "Development Status :: 3 - Alpha",
         "Topic :: Utilities",
