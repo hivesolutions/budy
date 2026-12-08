@@ -481,6 +481,37 @@ class BagTest(unittest.TestCase):
         self.assertEqual(bag.lines[0].quantity, 1.0)
         self.assertEqual(bag.total, 10.0)
 
+        with self.assertRaises(appier.AssertionError) as context:
+            bag.add_product_s(product, quantity=None)
+
+        self.assertEqual(context.exception.code, 400)
+        self.assertEqual(context.exception.message, "Invalid quantity for line")
+
+        bag_line = budy.BagLine(quantity=None)
+        bag_line.product = product
+
+        self.assertRaises(appier.ValidationError, bag_line.save)
+
+        for value in ("abc", "nan", "inf"):
+            response = self.app.post(
+                "/api/bags/%s/lines/add_update" % bag.key,
+                query="product=%d&quantity=%s" % (product.id, value),
+            )
+
+            self.assertEqual(response.code, 400)
+
+            response = self.app.post(
+                "/api/bags/%s/lines" % bag.key,
+                query="product=%d&quantity=%s" % (product.id, value),
+            )
+
+            self.assertEqual(response.code, 400)
+
+        bag = bag.reload()
+
+        self.assertEqual(len(bag.lines), 1)
+        self.assertEqual(bag.lines[0].quantity, 1.0)
+
     def test_size_missing(self):
         product = budy.Product(short_description="product", gender="Male", price=10.0)
         product.save()

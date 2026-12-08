@@ -101,6 +101,10 @@ class BundleLine(base.BudyBase):
     )
 
     @classmethod
+    def validate(cls):
+        return super(BundleLine, cls).validate() + [appier.not_null("quantity")]
+
+    @classmethod
     def list_names(cls):
         return ["id", "quantity", "total", "currency", "product"]
 
@@ -185,6 +189,13 @@ class BundleLine(base.BudyBase):
 
     def try_valid(self, bundle=None):
         fixed = False
+
+        # a line without a quantity (eg: one that could not be cast
+        # from the request) cannot be fixed, so it is left for the
+        # validation of the line to report it as an invalid value
+        if self.quantity == None:
+            return fixed
+
         fixed |= self.try_valid_quantity(bundle=bundle)
         fixed |= self.try_valid_price(bundle=bundle)
         return fixed
