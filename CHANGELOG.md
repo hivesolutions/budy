@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-*
+* Importing an order into Seeplus failing without the reason Seeplus gives for rejecting it
 
 ## [0.18.3] - 2026-12-08
 

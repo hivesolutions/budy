@@ -1428,8 +1428,19 @@ class Order(bundle.Bundle):
         )
 
         # imports the order into the Seeplus infrastructure and obtains
-        # the Seeplus version of the order for reference
-        order = api.create_order(order_payload)
+        # the Seeplus version of the order for reference, in case Seeplus
+        # rejects the order the reason it gives is added to the error so
+        # that the problem is visible to whoever runs the import
+        try:
+            order = api.create_order(order_payload)
+        except appier.HTTPError as exception:
+            reason = appier.legacy.str(
+                exception.read(), encoding="utf-8", errors="replace"
+            )
+            reason = (reason or "").strip()[:1000] or str(exception)
+            raise appier.OperationalError(
+                message="Seeplus rejected the order: %s" % reason
+            )
 
         # captures the timestamp value that is going to be used in the update
         # operation of the Seeplus system
