@@ -277,6 +277,10 @@ class Bundle(base.BudyBase):
         if not product:
             raise appier.OperationalError(message="No product defined")
 
+        appier.verify(
+            not quantity == None, message="Invalid quantity for line", code=400
+        )
+
         for line in self.lines:
             is_same = line.product.id == product.id
             is_same &= line.size == size

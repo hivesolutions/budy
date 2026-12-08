@@ -432,6 +432,129 @@ class BagTest(unittest.TestCase):
 
         self.assertEqual(len(bag.lines), 0)
 
+    def test_quantity_negative_stock(self):
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, quantity_hand=-1.0
+        )
+        product.save()
+
+        bag = budy.Bag()
+        bag.save()
+
+        bag_line = bag.add_product_s(product, quantity=1.0)
+
+        self.assertEqual(bag_line.quantity, 0.0)
+        self.assertEqual(bag_line.total, 0.0)
+        self.assertEqual(bag.total, 0.0)
+        self.assertEqual(len(bag.lines), 0)
+
+        bag_line = bag.add_product_s(product, quantity=1.0)
+
+        self.assertEqual(bag_line.quantity, 0.0)
+        self.assertEqual(len(bag.lines), 0)
+
+        with self.assertRaises(appier.AssertionError) as context:
+            bag.add_product_s(product, quantity=-1.0)
+
+        self.assertEqual(context.exception.code, 400)
+        self.assertEqual(context.exception.message, "Invalid quantity for line")
+        self.assertEqual(len(bag.lines), 0)
+
+    def test_quantity_invalid(self):
+        product = budy.Product(short_description="product", gender="Male", price=10.0)
+        product.save()
+
+        bag = budy.Bag()
+        bag.save()
+
+        with self.assertRaises(appier.AssertionError) as context:
+            bag.add_product_s(product, quantity=-1.0)
+
+        self.assertEqual(context.exception.code, 400)
+        self.assertEqual(context.exception.message, "Invalid quantity for line")
+        self.assertEqual(len(bag.lines), 0)
+
+        bag.add_product_s(product, quantity=1.0)
+
+        with self.assertRaises(appier.AssertionError) as context:
+            bag.add_product_s(product, quantity=-5.0)
+
+        self.assertEqual(context.exception.code, 400)
+        self.assertEqual(context.exception.message, "Invalid quantity for line")
+
+        bag = bag.reload()
+
+        self.assertEqual(len(bag.lines), 1)
+        self.assertEqual(bag.lines[0].quantity, 1.0)
+        self.assertEqual(bag.total, 10.0)
+
+        with self.assertRaises(appier.AssertionError) as context:
+            bag.add_product_s(product, quantity=None)
+
+        self.assertEqual(context.exception.code, 400)
+        self.assertEqual(context.exception.message, "Invalid quantity for line")
+
+        bag_line = budy.BagLine(quantity=None)
+        bag_line.product = product
+
+        self.assertRaises(appier.ValidationError, bag_line.save)
+
+        for value in ("abc", "nan", "inf"):
+            response = self.app.post(
+                "/api/bags/%s/lines/add_update" % bag.key,
+                query="product=%d&quantity=%s" % (product.id, value),
+            )
+
+            self.assertEqual(response.code, 400)
+
+            response = self.app.post(
+                "/api/bags/%s/lines" % bag.key,
+                query="product=%d&quantity=%s" % (product.id, value),
+            )
+
+            self.assertEqual(response.code, 400)
+
+        bag = bag.reload()
+
+        self.assertEqual(len(bag.lines), 1)
+        self.assertEqual(bag.lines[0].quantity, 1.0)
+
+    def test_size_missing(self):
+        product = budy.Product(short_description="product", gender="Male", price=10.0)
+        product.save()
+
+        measurement = budy.Measurement(
+            product=product, name="size", value=1, value_s="S", price=10.0
+        )
+        measurement.save()
+
+        product.measurements = [measurement]
+        product.save()
+
+        bag = budy.Bag()
+        bag.save()
+
+        with self.assertRaises(appier.AssertionError) as context:
+            bag.add_product_s(product, quantity=1.0)
+
+        self.assertEqual(context.exception.code, 400)
+        self.assertEqual(context.exception.message, "No size is set for line")
+        self.assertEqual(len(bag.lines), 0)
+
+        response = self.app.post(
+            "/api/bags/%s/lines/add_update" % bag.key,
+            query="product=%d&quantity=1" % product.id,
+        )
+
+        self.assertEqual(response.code, 400)
+
+        bag_line = bag.add_product_s(product, quantity=1.0, size=1, size_s="S", scale=1)
+
+        self.assertEqual(bag_line.quantity, 1.0)
+        self.assertEqual(bag_line.size, 1)
+        self.assertEqual(bag_line.total, 10.0)
+        self.assertEqual(len(bag.lines), 1)
+
     def test_product_discounted(self):
         product = budy.Product(
             short_description="product",
