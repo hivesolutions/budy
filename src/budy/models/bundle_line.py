@@ -177,7 +177,11 @@ class BundleLine(base.BudyBase):
         self.size_s = self.merchandise.value_s
 
     def ensure_valid(self):
-        appier.verify(self.is_valid())
+        appier.verify(
+            self.is_valid_quantity(), message="Invalid quantity for line", code=400
+        )
+        appier.verify(self.is_valid_price(), message="Invalid price for line", code=400)
+        appier.verify(self.is_valid_size(), message="No size is set for line", code=400)
 
     def try_valid(self, bundle=None):
         fixed = False
@@ -255,10 +259,11 @@ class BundleLine(base.BudyBase):
             if reload
             else self.merchandise
         )
-        if (
-            not merchandise.quantity_hand == None
-            and self.quantity > merchandise.quantity_hand
-        ):
+        # a negative stock (oversold merchandise) is considered as no
+        # stock at all, so that the zero quantity to which the line is
+        # fixed in that case is still considered valid
+        quantity_hand = merchandise.quantity_hand
+        if not quantity_hand == None and self.quantity > max(quantity_hand, 0):
             return False
         return True
 
