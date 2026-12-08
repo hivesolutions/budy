@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-*
+* Image built on Python 3.14 (Alpine), lighter and with the traces sent to Sentry - [#50](https://github.com/hivesolutions/appier-extras/issues/50)
 
 ### Fixed
 
