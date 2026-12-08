@@ -453,6 +453,13 @@ class BagTest(unittest.TestCase):
         self.assertEqual(bag_line.quantity, 0.0)
         self.assertEqual(len(bag.lines), 0)
 
+        with self.assertRaises(appier.AssertionError) as context:
+            bag.add_product_s(product, quantity=-1.0)
+
+        self.assertEqual(context.exception.code, 400)
+        self.assertEqual(context.exception.message, "Invalid quantity for line")
+        self.assertEqual(len(bag.lines), 0)
+
     def test_quantity_invalid(self):
         product = budy.Product(short_description="product", gender="Male", price=10.0)
         product.save()

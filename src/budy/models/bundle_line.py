@@ -209,6 +209,13 @@ class BundleLine(base.BudyBase):
 
     def try_valid_quantity(self, bundle=None):
         fixed = False
+
+        # a negative quantity is an invalid value rather than one that
+        # can be fixed, so it is left for the validation of the line
+        # to reject, whatever the stock of the merchandise
+        if self.quantity < 0:
+            return fixed
+
         quantity = (
             bundle.merchandise_quantity(self.merchandise) if bundle else self.quantity
         )
