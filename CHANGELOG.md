@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+* Adding an oversold product to the bag failing with a server error
+* Adding a product to the bag without its size or with an invalid quantity failing with a server error instead of a clear message
 * Importing an order into Seeplus failing without the reason Seeplus gives for rejecting it
 
 ## [0.18.3] - 2026-12-08

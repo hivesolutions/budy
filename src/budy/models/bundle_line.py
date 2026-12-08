@@ -101,6 +101,10 @@ class BundleLine(base.BudyBase):
     )
 
     @classmethod
+    def validate(cls):
+        return super(BundleLine, cls).validate() + [appier.not_null("quantity")]
+
+    @classmethod
     def list_names(cls):
         return ["id", "quantity", "total", "currency", "product"]
 
@@ -177,10 +181,21 @@ class BundleLine(base.BudyBase):
         self.size_s = self.merchandise.value_s
 
     def ensure_valid(self):
-        appier.verify(self.is_valid())
+        appier.verify(
+            self.is_valid_quantity(), message="Invalid quantity for line", code=400
+        )
+        appier.verify(self.is_valid_price(), message="Invalid price for line", code=400)
+        appier.verify(self.is_valid_size(), message="No size is set for line", code=400)
 
     def try_valid(self, bundle=None):
         fixed = False
+
+        # a line without a quantity (eg: one that could not be cast
+        # from the request) cannot be fixed, so it is left for the
+        # validation of the line to report it as an invalid value
+        if self.quantity == None:
+            return fixed
+
         fixed |= self.try_valid_quantity(bundle=bundle)
         fixed |= self.try_valid_price(bundle=bundle)
         return fixed
@@ -194,6 +209,13 @@ class BundleLine(base.BudyBase):
 
     def try_valid_quantity(self, bundle=None):
         fixed = False
+
+        # a negative quantity is an invalid value rather than one that
+        # can be fixed, so it is left for the validation of the line
+        # to reject, whatever the stock of the merchandise
+        if self.quantity < 0:
+            return fixed
+
         quantity = (
             bundle.merchandise_quantity(self.merchandise) if bundle else self.quantity
         )
@@ -255,10 +277,11 @@ class BundleLine(base.BudyBase):
             if reload
             else self.merchandise
         )
-        if (
-            not merchandise.quantity_hand == None
-            and self.quantity > merchandise.quantity_hand
-        ):
+        # a negative stock (oversold merchandise) is considered as no
+        # stock at all, so that the zero quantity to which the line is
+        # fixed in that case is still considered valid
+        quantity_hand = merchandise.quantity_hand
+        if not quantity_hand == None and self.quantity > max(quantity_hand, 0):
             return False
         return True
 
