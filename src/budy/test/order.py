@@ -2089,6 +2089,40 @@ class OrderTest(unittest.TestCase):
             "Seeplus rejected the order: [400] HTTP retrieval problem",
         )
 
+        def create_order_long(payload):
+            raise appier.HTTPError(
+                appier.legacy.BytesIO(b"x" * 2000),
+                code=400,
+                message="HTTP retrieval problem",
+            )
+
+        self.app.seeplus_api = appier.MockObject(create_order=create_order_long)
+
+        with self.assertRaises(appier.OperationalError) as context:
+            order.import_seeplus_s(fulfilment="F1", delivery="D1", origin="O1")
+
+        self.assertEqual(
+            context.exception.message, "Seeplus rejected the order: " + "x" * 1000
+        )
+
+        def create_order_binary(payload):
+            raise appier.HTTPError(
+                appier.legacy.BytesIO(b"\xff\xfe invalid"),
+                code=400,
+                message="HTTP retrieval problem",
+            )
+
+        self.app.seeplus_api = appier.MockObject(create_order=create_order_binary)
+
+        with self.assertRaises(appier.OperationalError) as context:
+            order.import_seeplus_s(fulfilment="F1", delivery="D1", origin="O1")
+
+        self.assertEqual(
+            context.exception.message.startswith("Seeplus rejected the order: "), True
+        )
+        self.assertEqual(context.exception.message.endswith(" invalid"), True)
+        self.assertEqual(order.meta.get("seeplus_timestamp", None), None)
+
         self.app.seeplus_api = appier.MockObject(
             create_order=lambda payload: dict(id="S1", status="created")
         )
