@@ -75,6 +75,14 @@ Code coverage of at least 75% of the code base should be considered a priority.
 | **TRACKING_BOT_ENABLED** | `bool` | If the Tracking bot should be enabled at startup.                                 |
 | **TRACKING_BOT_WINDOW**  | `int`  | The window (in seconds) to look back in terms of orders (older orders tolerance). |
 
+### Review Bot
+
+| Name                   | Type   | Description                                                                                                                                                   |
+| ---------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **REVIEW_BOT_ENABLED** | `bool` | If the Review bot, that asks for an opinion on the orders received some days before (the `order.review` event, once per order), should be enabled at startup. |
+| **REVIEW_BOT_DAYS**    | `int`  | The number of days after the receipt of an order to ask for an opinion on it (defaults to `5`).                                                               |
+| **REVIEW_BOT_WINDOW**  | `int`  | The window (in seconds) to look back in terms of received orders, after the days to ask for an opinion (defaults to `1209600`).                               |
+
 ### Seeplus
 
 | Name                      | Type  | Description                                                                                   |
