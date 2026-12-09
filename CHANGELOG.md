@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 * Creating a bag through the API failing with a server error, now an operation reserved to administrators
+* Product lists and related products making one database query per image and per brand, through Appier 1.47.2
 
 ## [0.18.4] - 2026-12-09
 
