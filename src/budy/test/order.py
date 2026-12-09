@@ -2032,6 +2032,114 @@ class OrderTest(unittest.TestCase):
         self.assertEqual(order.paid, True)
         self.assertEqual(order.tracking_number, "TRACK")
 
+    def test_import_seeplus_s(self):
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, product_id="P100"
+        )
+        product.save()
+
+        order = budy.Order()
+        order.save()
+
+        order_line = budy.OrderLine(quantity=2.0)
+        order_line.product = product
+        order_line.save()
+        order.add_line_s(order_line)
+
+        order.paid = True
+        order.save()
+
+        payloads = []
+
+        def create_order_rejected(payload):
+            payloads.append(payload)
+            raise appier.HTTPError(
+                appier.legacy.BytesIO(b'{"message": "Unknown product P100"}'),
+                code=400,
+                message="HTTP retrieval problem",
+            )
+
+        self.app.seeplus_api = appier.MockObject(create_order=create_order_rejected)
+
+        with self.assertRaises(appier.OperationalError) as context:
+            order.import_seeplus_s(fulfilment="F1", delivery="D1", origin="O1")
+
+        self.assertEqual(
+            context.exception.message,
+            'Seeplus rejected the order: {"message": "Unknown product P100"}',
+        )
+        self.assertEqual(len(payloads), 1)
+        self.assertEqual(
+            payloads[0]["products"], [dict(product="P100", qty=2, comment="-")]
+        )
+        self.assertEqual(order.meta.get("seeplus_timestamp", None), None)
+
+        def create_order_empty(payload):
+            raise appier.HTTPError(
+                appier.legacy.BytesIO(b""), code=400, message="HTTP retrieval problem"
+            )
+
+        self.app.seeplus_api = appier.MockObject(create_order=create_order_empty)
+
+        with self.assertRaises(appier.OperationalError) as context:
+            order.import_seeplus_s(fulfilment="F1", delivery="D1", origin="O1")
+
+        self.assertEqual(
+            context.exception.message,
+            "Seeplus rejected the order: [400] HTTP retrieval problem",
+        )
+
+        def create_order_long(payload):
+            raise appier.HTTPError(
+                appier.legacy.BytesIO(b"\xc3\xa9" * 2000),
+                code=400,
+                message="HTTP retrieval problem",
+            )
+
+        self.app.seeplus_api = appier.MockObject(create_order=create_order_long)
+
+        with self.assertRaises(appier.OperationalError) as context:
+            order.import_seeplus_s(fulfilment="F1", delivery="D1", origin="O1")
+
+        self.assertEqual(
+            context.exception.message,
+            "Seeplus rejected the order: " + b"\xc3\xa9".decode("utf-8") * 1000,
+        )
+
+        def create_order_binary(payload):
+            raise appier.HTTPError(
+                appier.legacy.BytesIO(b"\xff\xfe invalid"),
+                code=400,
+                message="HTTP retrieval problem",
+            )
+
+        self.app.seeplus_api = appier.MockObject(create_order=create_order_binary)
+
+        with self.assertRaises(appier.OperationalError) as context:
+            order.import_seeplus_s(fulfilment="F1", delivery="D1", origin="O1")
+
+        self.assertEqual(
+            context.exception.message,
+            "Seeplus rejected the order: "
+            + b"\xef\xbf\xbd\xef\xbf\xbd invalid".decode("utf-8"),
+        )
+        self.assertEqual(order.meta.get("seeplus_timestamp", None), None)
+
+        self.app.seeplus_api = appier.MockObject(
+            create_order=lambda payload: dict(id="S1", status="created")
+        )
+
+        order.import_seeplus_s(fulfilment="F1", delivery="D1", origin="O1")
+
+        self.assertEqual(order.meta["seeplus_id"], "S1")
+        self.assertEqual(order.meta["seeplus_status"], "created")
+        self.assertNotEqual(order.meta.get("seeplus_timestamp", None), None)
+
+        self.assertRaises(
+            appier.OperationalError,
+            lambda: order.import_seeplus_s(fulfilment="F1", delivery="D1", origin="O1"),
+        )
+
     def test__build_notes(self):
         product = budy.Product(short_description="product", gender="Male", price=10.0)
         product.save()
