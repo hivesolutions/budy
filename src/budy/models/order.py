@@ -1434,8 +1434,8 @@ class Order(bundle.Bundle):
         try:
             order = api.create_order(order_payload)
         except appier.HTTPError as exception:
-            reason = appier.legacy.str(
-                exception.read(), encoding="utf-8", errors="replace"
+            reason = appier.legacy.u(
+                exception.read(), encoding="utf-8", errors="replace", force=True
             )
             reason = (reason or "").strip()[:1000] or str(exception)
             raise appier.OperationalError(
