@@ -1578,6 +1578,138 @@ class OrderTest(unittest.TestCase):
         finally:
             appier.conf_r("OMNI_BOT_IMPORT")
 
+    def test_mark_ready_s(self):
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, quantity_hand=5.0
+        )
+        product.save()
+
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
+
+        def create_order():
+            order = budy.Order()
+            order.save()
+
+            order_line = budy.OrderLine(quantity=1.0)
+            order_line.product = product
+            order_line.save()
+            order.add_line_s(order_line)
+
+            order.shipping_address = address
+            order.billing_address = address
+            order.email = "username@email.com"
+            order.save()
+            return order
+
+        store = budy.Store(name="store", address=address)
+        store.save()
+
+        order = create_order()
+        order.pay_s(payment_data=dict(type="simple"), strict=False)
+
+        self.assertRaises(appier.AssertionError, order.mark_ready_s)
+
+        order.mark_paid_s()
+
+        self.assertRaises(appier.AssertionError, order.mark_ready_s)
+        self.assertEqual(order.reload().notifications, [])
+
+        order.store = store
+        order.omni_pending = True
+        order.save()
+
+        self.assertRaises(appier.AssertionError, order.mark_ready_s)
+
+        order.omni_pending = False
+        order.save()
+        order.mark_ready_s()
+
+        self.assertEqual(order.status, "ready")
+        self.assertEqual(order.reload().status, "ready")
+        self.assertEqual(order.reload().notifications, ["order.ready"])
+
+        self.assertRaises(appier.AssertionError, order.mark_ready_s)
+        self.assertEqual(order.reload().notifications, ["order.ready"])
+
+        order = create_order()
+        order.store = store
+        order.save()
+        order.pay_s(payment_data=dict(type="simple"), strict=False)
+        order.mark_paid_s()
+        order.mark_invoiced_s()
+        order.mark_ready_s()
+
+        self.assertEqual(order.status, "ready")
+
+        order.mark_received_s()
+
+        self.assertEqual(order.status, "received")
+        self.assertEqual(order.reload().notifications, ["order.ready"])
+
+        order = create_order()
+        order.store = store
+        order.save()
+        order.pay_s(payment_data=dict(type="simple"), strict=False)
+        order.mark_paid_s()
+        order.mark_sent_s()
+
+        self.assertRaises(appier.AssertionError, order.mark_ready_s)
+
+    def test_mark_received_s(self):
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, quantity_hand=5.0
+        )
+        product.save()
+
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
+
+        def create_order():
+            order = budy.Order()
+            order.save()
+
+            order_line = budy.OrderLine(quantity=1.0)
+            order_line.product = product
+            order_line.save()
+            order.add_line_s(order_line)
+
+            order.shipping_address = address
+            order.billing_address = address
+            order.email = "username@email.com"
+            order.save()
+            return order
+
+        order = create_order()
+        order.pay_s(payment_data=dict(type="simple"), strict=False)
+        order.mark_paid_s()
+
+        self.assertRaises(appier.AssertionError, order.mark_received_s)
+        self.assertEqual(order.received_date, None)
+
+        order.mark_sent_s()
+        before = int(time.time())
+        order.mark_received_s()
+
+        self.assertEqual(order.status, "received")
+        self.assertTrue(order.received_date >= before)
+        self.assertTrue(order.received_date <= int(time.time()))
+        self.assertEqual(order.reload().received_date, order.received_date)
+
+        order.mark_completed_s()
+
+        self.assertEqual(order.status, "completed")
+
     def test_mark_canceled_s(self):
         product = budy.Product(
             short_description="product", gender="Male", price=10.0, quantity_hand=10.0
