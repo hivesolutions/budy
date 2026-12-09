@@ -28,11 +28,13 @@ __copyright__ = "Copyright (c) 2008-2024 Hive Solutions Lda."
 __license__ = "Apache License, Version 2.0"
 """ The license for the module """
 
+import json
 import commons
 import logging
 import unittest
 
 import appier
+import appier_extras
 
 import budy
 
@@ -95,6 +97,38 @@ class BagTest(unittest.TestCase):
         bag.empty_s()
 
         self.assertEqual(bag.total, 0.0)
+        self.assertEqual(len(bag.lines), 0)
+
+    def test_create(self):
+        response = self.app.post("/api/bags", query="currency=EUR")
+        self.assertEqual(response.code, 403)
+
+        account = appier_extras.admin.Account(
+            username="admin",
+            email="admin@domain.com",
+            password="password",
+            password_confirm="password",
+            type=appier_extras.admin.Account.ADMIN_TYPE,
+        )
+        account.save()
+        account = account.reload(rules=False)
+
+        response = self.app.post(
+            "/api/bags",
+            query="skey=%s&currency=EUR&key=key&total=-100&taxes=5" % account.key,
+        )
+        self.assertEqual(response.code, 200)
+
+        data = json.loads(response.data.decode("utf-8"))
+        self.assertNotEqual(data["key"], "key")
+        self.assertEqual(data["currency"], "EUR")
+        self.assertEqual(data["total"], 0.0)
+        self.assertEqual(data["taxes"], 0.0)
+
+        bag = budy.Bag.get(key=data["key"])
+        self.assertEqual(bag.currency, "EUR")
+        self.assertEqual(bag.total, 0.0)
+        self.assertEqual(bag.taxes, 0.0)
         self.assertEqual(len(bag.lines), 0)
 
     def test_remove_line(self):
