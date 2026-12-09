@@ -703,6 +703,7 @@ class Order(bundle.Bundle):
         self.verify_waiting_payment()
         self.mark_waiting_payment_s()
         if notify:
+            self.notify_once_s(name="order.created")
             self.notify_s()
 
     def pay_s(
@@ -728,6 +729,7 @@ class Order(bundle.Bundle):
         if confirmed:
             self.end_pay_s()
         if notify:
+            self.notify_once_s(name="order.created")
             self.notify_s()
         return result
 
@@ -1087,6 +1089,27 @@ class Order(bundle.Bundle):
         # import scheduler that the payment wakes), so that such changes are
         # not overwritten by the (complete) save of the stale instance
         self._set_fields(notifications=self.notifications)
+
+    def notify_once_s(self, name=None, *args, **kwargs):
+        """
+        Notifies the event with the provided name (the one of the
+        current status by default) unless it has already been notified
+        for the order, so that events such as `order.created` reach the
+        customer only once, even if the operation is repeated.
+
+        :type name: String
+        :param name: The name of the event to be notified, defaults to
+        the one of the current status of the order.
+        :rtype: bool
+        :return: If the event has been notified, false in case it
+        was already notified before.
+        """
+
+        name = name or "order.%s" % self.status
+        if name in self.notifications:
+            return False
+        self.notify_s(name=name, *args, **kwargs)
+        return True
 
     @appier.operation(name="Mark Waiting Payment")
     def mark_waiting_payment_s(self):

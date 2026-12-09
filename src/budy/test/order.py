@@ -1292,6 +1292,103 @@ class OrderTest(unittest.TestCase):
             appier.AssertionError, lambda: order.verify_store_account(account)
         )
 
+    def test_wait_payment_s(self):
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, quantity_hand=5.0
+        )
+        product.save()
+
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
+
+        def create_order():
+            order = budy.Order()
+            order.save()
+
+            order_line = budy.OrderLine(quantity=1.0)
+            order_line.product = product
+            order_line.save()
+            order.add_line_s(order_line)
+
+            order.shipping_address = address
+            order.billing_address = address
+            order.email = "username@email.com"
+            order.save()
+            return order
+
+        order = create_order()
+        order.wait_payment_s()
+
+        self.assertEqual(order.status, "waiting_payment")
+        self.assertEqual(order.reload().notifications, [])
+
+        order = create_order()
+        order.wait_payment_s(notify=True)
+
+        self.assertEqual(order.status, "waiting_payment")
+        self.assertEqual(
+            order.reload().notifications, ["order.created", "order.waiting_payment"]
+        )
+
+    def test_pay_s(self):
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, quantity_hand=5.0
+        )
+        product.save()
+
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
+
+        def create_order():
+            order = budy.Order()
+            order.save()
+
+            order_line = budy.OrderLine(quantity=1.0)
+            order_line.product = product
+            order_line.save()
+            order.add_line_s(order_line)
+
+            order.shipping_address = address
+            order.billing_address = address
+            order.email = "username@email.com"
+            order.save()
+            return order
+
+        order = create_order()
+        order.pay_s(payment_data=dict(type="simple"), strict=False)
+
+        self.assertEqual(order.status, "waiting_payment")
+        self.assertEqual(order.reload().notifications, [])
+
+        order = create_order()
+        order.pay_s(payment_data=dict(type="simple"), strict=False, notify=True)
+
+        self.assertEqual(order.status, "waiting_payment")
+        self.assertEqual(
+            order.reload().notifications, ["order.created", "order.waiting_payment"]
+        )
+
+        # verifies that the order is only notified as created once, even
+        # if it's notified again (eg: by an operation that is repeated)
+        order.mark_paid_s()
+        order.notify_once_s(name="order.created")
+        order.notify_s()
+
+        self.assertEqual(
+            order.reload().notifications,
+            ["order.created", "order.waiting_payment", "order.paid"],
+        )
+
     def test_notify_s(self):
         product = budy.Product(
             short_description="product", gender="Male", price=10.0, quantity_hand=5.0
@@ -1345,6 +1442,55 @@ class OrderTest(unittest.TestCase):
         order.notify_s()
 
         self.assertEqual(order.reload().notifications, ["order.paid", "order.invoiced"])
+
+    def test_notify_once_s(self):
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, quantity_hand=5.0
+        )
+        product.save()
+
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
+
+        def create_order():
+            order = budy.Order()
+            order.save()
+
+            order_line = budy.OrderLine(quantity=1.0)
+            order_line.product = product
+            order_line.save()
+            order.add_line_s(order_line)
+
+            order.shipping_address = address
+            order.billing_address = address
+            order.email = "username@email.com"
+            order.save()
+            return order
+
+        order = create_order()
+        order.pay_s(payment_data=dict(type="simple"), strict=False)
+
+        result = order.notify_once_s()
+
+        self.assertEqual(result, True)
+        self.assertEqual(order.reload().notifications, ["order.waiting_payment"])
+
+        result = order.notify_once_s()
+
+        self.assertEqual(result, False)
+        self.assertEqual(order.reload().notifications, ["order.waiting_payment"])
+
+        result = order.notify_once_s(name="order.review")
+
+        self.assertEqual(result, True)
+        self.assertEqual(
+            order.reload().notifications, ["order.waiting_payment", "order.review"]
+        )
 
     def test_mark_paid_s(self):
         product = budy.Product(
