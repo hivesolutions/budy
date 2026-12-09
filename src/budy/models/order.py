@@ -72,6 +72,7 @@ class Order(bundle.Bundle):
         waiting_payment="waiting_payment",
         paid="paid",
         invoiced="invoiced",
+        ready="ready",
         sent="sent",
         received="received",
         returned="returned",
@@ -84,6 +85,7 @@ class Order(bundle.Bundle):
         waiting_payment="orange",
         paid="purple",
         invoiced="orange",
+        ready="blue",
         sent="blue",
         received="green",
         returned="red",
@@ -109,6 +111,16 @@ class Order(bundle.Bundle):
     date = appier.field(type=int, index=True, safe=True, meta="datetime")
 
     delivery_date = appier.field(type=int, index=True, safe=True, meta="datetime")
+
+    received_date = appier.field(
+        type=int,
+        index=True,
+        safe=True,
+        meta="datetime",
+        observations="""The date at which the order was received by
+        the customer (delivered or picked up in a store), used to ask
+        for an opinion on it some days after""",
+    )
 
     email = appier.field(
         index="hashed",
@@ -703,6 +715,7 @@ class Order(bundle.Bundle):
         self.verify_waiting_payment()
         self.mark_waiting_payment_s()
         if notify:
+            self.notify_once_s(name="order.created")
             self.notify_s()
 
     def pay_s(
@@ -728,6 +741,7 @@ class Order(bundle.Bundle):
         if confirmed:
             self.end_pay_s()
         if notify:
+            self.notify_once_s(name="order.created")
             self.notify_s()
         return result
 
@@ -1006,10 +1020,21 @@ class Order(bundle.Bundle):
         appier.verify(self.paid == True)
         appier.verify(not self.date == None)
 
+    def verify_ready(self):
+        self.verify_base()
+        self.verify_shippable()
+        appier.verify(not self.store == None, message="No store is set for order")
+        appier.verify(self.status in ("paid", "invoiced"))
+        appier.verify(self.paid == True)
+        appier.verify(not self.date == None)
+        appier.verify(
+            not self.omni_pending, message="Order is waiting to be imported into Omni"
+        )
+
     def verify_received(self):
         self.verify_base()
         self.verify_shippable()
-        appier.verify(self.status == "sent")
+        appier.verify(self.status in ("sent", "ready"))
         appier.verify(self.paid == True)
         appier.verify(not self.date == None)
 
@@ -1021,7 +1046,7 @@ class Order(bundle.Bundle):
 
     def verify_completed(self):
         self.verify_base()
-        appier.verify(self.status in ("paid", "invoiced", "sent", "received"))
+        appier.verify(self.status in ("paid", "invoiced", "ready", "sent", "received"))
 
     def verify_vouchers(self):
         discount = self.calculate_discount()
@@ -1088,6 +1113,27 @@ class Order(bundle.Bundle):
         # not overwritten by the (complete) save of the stale instance
         self._set_fields(notifications=self.notifications)
 
+    def notify_once_s(self, name=None, *args, **kwargs):
+        """
+        Notifies the event with the provided name (the one of the
+        current status by default) unless it has already been notified
+        for the order, so that events such as `order.created` reach the
+        customer only once, even if the operation is repeated.
+
+        :type name: String
+        :param name: The name of the event to be notified, defaults to
+        the one of the current status of the order.
+        :rtype: bool
+        :return: If the event has been notified, false in case it
+        was already notified before.
+        """
+
+        name = name or "order.%s" % self.status
+        if name in self.notifications:
+            return False
+        self.notify_s(name=name, *args, **kwargs)
+        return True
+
     @appier.operation(name="Mark Waiting Payment")
     def mark_waiting_payment_s(self):
         self.verify_waiting_payment()
@@ -1138,6 +1184,13 @@ class Order(bundle.Bundle):
         self.status = "invoiced"
         self.save()
 
+    @appier.operation(name="Mark Ready")
+    def mark_ready_s(self):
+        self.verify_ready()
+        self.status = "ready"
+        self.save()
+        self.notify_once_s(name="order.ready")
+
     @appier.operation(name="Mark Sent")
     def mark_sent_s(self):
         self.verify_sent()
@@ -1148,6 +1201,7 @@ class Order(bundle.Bundle):
     def mark_received_s(self):
         self.verify_received()
         self.status = "received"
+        self.received_date = int(time.time())
         self.save()
 
     @appier.operation(name="Mark Canceled")
