@@ -44,8 +44,9 @@ class BagAPIController(root.RootAPIController):
         return bags
 
     @appier.route("/api/bags", "POST", json=True)
+    @appier.ensure(token="admin")
     def create(self):
-        bag = budy.Bag.new()
+        bag = budy.Bag.new(fill_safe=True)
         bag.save()
         bag = bag.map()
         return bag
