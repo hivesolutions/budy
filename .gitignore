@@ -15,3 +15,9 @@ easypay_v2.shelve*
 /dist
 /build
 /src/budy.egg-info
+/src/budy/static/admin-ui
+
+/frontends/admin/node_modules
+/frontends/admin/.parcel-cache
+/frontends/admin/dist
+/frontends/admin/coverage

@@ -27,10 +27,12 @@ __license__ = "Apache License, Version 2.0"
 
 from . import _stripe
 from . import admin
+from . import admin_ui
 from . import base
 from . import order
 
 from ._stripe import StripeController
 from .admin import AdminController
+from .admin_ui import AdminUIController
 from .base import BaseController
 from .order import OrderController

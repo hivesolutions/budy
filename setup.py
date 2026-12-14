@@ -55,6 +55,7 @@ setuptools.setup(
         "budy": [
             "static/css/*.css",
             "static/js/*.js",
+            "static/admin-ui/*",
             "templates/*.tpl",
             "templates/order/*.tpl",
             "templates/partials/*.tpl",
