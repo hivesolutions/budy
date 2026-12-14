@@ -45,6 +45,13 @@ class OrderAPIController(root.RootAPIController):
         orders = budy.Order.find(eager_l=True, map=True, **object)
         return orders
 
+    @appier.route("/api/orders/count", "GET", json=True)
+    @appier.ensure(token="admin")
+    def count(self):
+        object = appier.get_object(alias=True, find=True)
+        count = budy.Order.count(**object)
+        return dict(count=count)
+
     @appier.route("/api/orders/<int:id>/report", "GET")
     @appier.ensure(token="admin")
     def report(self, id):
