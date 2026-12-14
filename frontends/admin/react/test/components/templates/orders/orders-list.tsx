@@ -1,0 +1,404 @@
+import React, { FC } from "react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+    act,
+    cleanup,
+    fireEvent,
+    render,
+    screen
+} from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+
+import { BudyAPI, Order } from "../../../../api/budy";
+import { APIContext } from "../../../../contexts";
+import {
+    OrdersList,
+    PAGE_SIZE,
+    SEARCH_DELAY
+} from "../../../../components/templates/orders/orders-list";
+
+const NOW = new Date(2026, 9, 15, 14, 33, 12).getTime() / 1000;
+
+let search = "";
+
+const MockLocation: FC = () => {
+    search = useLocation().search;
+    return null;
+};
+
+const mockOrder = (values: Partial<Order>): Order =>
+    ({
+        status: "paid",
+        paid: true,
+        created: NOW - 60,
+        date: NOW - 60,
+        email: "ana@example.com",
+        currency: null,
+        total: 10,
+        quantity: 1,
+        store: null,
+        meta: {},
+        ...values
+    }) as Order;
+
+describe("OrdersListTest", () => {
+    let api: BudyAPI;
+
+    const renderList = async (path = "/orders") => {
+        const result = render(
+            <APIContext.Provider value={api}>
+                <MemoryRouter initialEntries={[path]}>
+                    <OrdersList />
+                    <Routes>
+                        <Route path="*" element={<MockLocation />} />
+                    </Routes>
+                </MemoryRouter>
+            </APIContext.Provider>
+        );
+        await act(async () => {});
+        return result;
+    };
+
+    const rows = (container: HTMLElement) =>
+        Array.from(container.querySelectorAll("tbody tr"));
+
+    const cells = (row: Element) =>
+        Array.from(row.querySelectorAll("td")).map((cell) => cell.textContent);
+
+    const footer = (container: HTMLElement) =>
+        container.querySelector(".orders-list-footer")?.textContent;
+
+    const filter = async (query: string) => {
+        fireEvent.change(
+            screen.getByRole("searchbox", { name: "Filter orders" }),
+            {
+                target: { value: query }
+            }
+        );
+        await act(async () => {});
+    };
+
+    beforeEach(() => {
+        // pins the clock to the middle of a day, so that all of the
+        // orders are from today, shown by their time of day
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        vi.setSystemTime(NOW * 1000);
+        search = "";
+        api = {
+            listOrders: vi.fn().mockResolvedValue([
+                mockOrder({
+                    id: 2,
+                    reference: "BD-000002",
+                    status: "sent",
+                    store: 1,
+                    quantity: 3,
+                    payment_data: { engine: "easypay", type: "mb" },
+                    meta: { omni_timestamp: NOW - 2 * 3600 }
+                }),
+                mockOrder({
+                    id: 1,
+                    reference: "BD-000001",
+                    status: "waiting_payment",
+                    paid: false,
+                    email: "rui@example.com",
+                    notes: "Leave it at the door",
+                    gift_wrap: true,
+                    tracking_number: "AB123PT"
+                })
+            ]),
+            countOrders: vi
+                .fn()
+                .mockImplementation(async (options) =>
+                    options.query ? 1 : options.filters.length ? 1 : 2
+                ),
+            listStores: vi
+                .fn()
+                .mockResolvedValue([{ id: 1, name: "Loja Norte" }])
+        } as unknown as BudyAPI;
+    });
+
+    afterEach(() => {
+        cleanup();
+        vi.useRealTimers();
+    });
+
+    test("test_render", async () => {
+        const { container } = await renderList();
+        expect(screen.getByRole("heading", { name: "Orders" })).toBeTruthy();
+        expect(screen.getByText("2 orders, newest first")).toBeTruthy();
+        expect(api.listOrders).toHaveBeenCalledWith({
+            filters: [],
+            query: "",
+            skip: 0,
+            limit: PAGE_SIZE
+        });
+        expect(
+            Array.from(container.querySelectorAll("thead th")).map(
+                (header) => header.textContent
+            )
+        ).toEqual([
+            "Order",
+            "Date",
+            "Customer",
+            "Total",
+            "Payment",
+            "Fulfilment",
+            "Items",
+            "Delivery",
+            "Omni"
+        ]);
+        const [first, second] = rows(container);
+        expect(cells(first)).toEqual([
+            "BD-000002",
+            new Date((NOW - 60) * 1000).toLocaleTimeString(),
+            "ana@example.com",
+            "10.00",
+            "Paidmb",
+            "Ready for pickup",
+            "3",
+            "Store pickupLoja Norte",
+            "Imported2h ago"
+        ]);
+        expect(cells(second)).toEqual([
+            "BD-000001",
+            new Date((NOW - 60) * 1000).toLocaleTimeString(),
+            "rui@example.com",
+            "10.00",
+            "Waiting payment",
+            "-",
+            "1",
+            "CTTAB123PT",
+            "-"
+        ]);
+        expect(
+            screen.getByRole("link", { name: "BD-000002" }).getAttribute("href")
+        ).toBe("/orders/2");
+        expect(second.querySelector("[title='Has a note']")).toBeTruthy();
+        expect(second.querySelector("[title='Gift wrap']")).toBeTruthy();
+        expect(first.querySelector("[title='Has a note']")).toBe(null);
+        expect(footer(container)).toBe("1-2 of 21 / 1");
+    });
+
+    test("test_render_tabs", async () => {
+        // every tab shows the count of its orders, counted with the
+        // same filters that list them
+        await renderList();
+        const tabs = screen.getAllByRole("button", { pressed: false });
+        expect(
+            [screen.getByRole("button", { pressed: true }), ...tabs]
+                .filter((tab) => tab.className.startsWith("filter-tabs-tab"))
+                .map((tab) => tab.textContent)
+        ).toEqual([
+            "All2",
+            "Unpaid1",
+            "To invoice1",
+            "To ship1",
+            "Store pickup1",
+            "Not in Omni1",
+            "Sent1",
+            "Closed1",
+            "Canceled or returned1"
+        ]);
+        expect(api.countOrders).toHaveBeenCalledWith({
+            filters: [
+                "paid:equals:true",
+                "status:not_equals:canceled",
+                "meta.omni_timestamp:is_null"
+            ]
+        });
+    });
+
+    test("test_render_errors", async () => {
+        // the counts that can't be retrieved are not shown, instead of
+        // being shown as zero, as are the names of the stores
+        api.countOrders = vi.fn().mockRejectedValue(new Error("Forbidden"));
+        api.listStores = vi.fn().mockRejectedValue(new Error("Forbidden"));
+        const { container } = await renderList();
+        expect(
+            screen.getByText("Orders of the store, newest first")
+        ).toBeTruthy();
+        expect(container.querySelector(".filter-tabs-count")).toBe(null);
+        expect(cells(rows(container)[0])[7]).toBe("Store pickupStore 1");
+        expect(footer(container)).toBe("1-21 / 1");
+    });
+
+    test("test_render_empty", async () => {
+        api.listOrders = vi.fn().mockRejectedValue(new Error("Offline"));
+        const { container } = await renderList();
+        expect(screen.getByText("Nothing matches these filters")).toBeTruthy();
+        expect(footer(container)).toBe("0 of 21 / 1");
+    });
+
+    test("test_tab", async () => {
+        await renderList("/orders?tab=ship&page=2");
+        expect(screen.getByRole("button", { name: "To ship1" }).className).toBe(
+            "filter-tabs-tab filter-tabs-tab-active"
+        );
+        expect(api.listOrders).toHaveBeenLastCalledWith({
+            filters: ["status:equals:invoiced", "store:is_null"],
+            query: "",
+            skip: PAGE_SIZE,
+            limit: PAGE_SIZE
+        });
+
+        // a new tab starts on its first page
+        await act(async () => {
+            fireEvent.click(screen.getByRole("button", { name: "Unpaid1" }));
+        });
+        expect(search).toBe("?tab=unpaid");
+        expect(api.listOrders).toHaveBeenLastCalledWith({
+            filters: ["status:equals:waiting_payment"],
+            query: "",
+            skip: 0,
+            limit: PAGE_SIZE
+        });
+
+        await act(async () => {
+            fireEvent.click(screen.getByRole("button", { name: "All2" }));
+        });
+        expect(search).toBe("");
+    });
+
+    test("test_tab_unknown", async () => {
+        // an unknown tab (e.g. of an old link) lists all the orders
+        await renderList("/orders?tab=unknown&page=invalid");
+        expect(screen.getByRole("button", { name: "All2" }).className).toBe(
+            "filter-tabs-tab filter-tabs-tab-active"
+        );
+        expect(api.listOrders).toHaveBeenLastCalledWith({
+            filters: [],
+            query: "",
+            skip: 0,
+            limit: PAGE_SIZE
+        });
+    });
+
+    test("test_filter", async () => {
+        const { container } = await renderList("/orders?tab=invoice&page=3");
+        expect(api.listOrders).toHaveBeenCalledTimes(1);
+
+        // the search is run once the typing stops, as a single search
+        // of the whole query on the first page of the tab
+        await filter("BD-0");
+        await filter("BD-00001");
+        expect(search).toBe("?tab=invoice&query=BD-00001");
+        expect(api.listOrders).toHaveBeenCalledTimes(1);
+        await act(async () => {
+            vi.advanceTimersByTime(SEARCH_DELAY);
+        });
+        expect(api.listOrders).toHaveBeenCalledTimes(2);
+        expect(api.listOrders).toHaveBeenLastCalledWith({
+            filters: ["status:equals:paid"],
+            query: "BD-00001",
+            skip: 0,
+            limit: PAGE_SIZE
+        });
+        expect(api.countOrders).toHaveBeenLastCalledWith({
+            filters: ["status:equals:paid"],
+            query: "BD-00001"
+        });
+        expect(footer(container)).toBe("1-2 of 11 / 1");
+
+        // clearing the search lists the orders right away
+        await filter("");
+        expect(search).toBe("?tab=invoice");
+        expect(api.listOrders).toHaveBeenCalledTimes(3);
+    });
+
+    test("test_filter_stale", async () => {
+        // the orders of a search that is not the last one are ignored
+        // once retrieved, instead of replacing the ones of the last one
+        let resolve: (value: Order[]) => void = () => {};
+        api.listOrders = vi
+            .fn()
+            .mockReturnValueOnce(new Promise((r) => (resolve = r)))
+            .mockResolvedValue([mockOrder({ id: 3, reference: "BD-000003" })]);
+        const { container } = await renderList();
+        expect(container.querySelector(".data-table-loading")).toBeTruthy();
+        await filter("BD-000003");
+        await act(async () => {
+            vi.advanceTimersByTime(SEARCH_DELAY);
+        });
+        expect(rows(container).map((row) => cells(row)[0])).toEqual([
+            "BD-000003"
+        ]);
+
+        await act(async () => {
+            resolve([mockOrder({ id: 1, reference: "BD-000001" })]);
+        });
+        expect(rows(container).map((row) => cells(row)[0])).toEqual([
+            "BD-000003"
+        ]);
+    });
+
+    test("test_pages", async () => {
+        api.countOrders = vi.fn().mockResolvedValue(60);
+        const { container } = await renderList();
+        expect(footer(container)).toBe("1-2 of 601 / 3");
+        const previous = screen.getByRole("button", { name: "Previous page" });
+        const next = screen.getByRole("button", { name: "Next page" });
+        expect((previous as HTMLButtonElement).disabled).toBe(true);
+        expect((next as HTMLButtonElement).disabled).toBe(false);
+
+        await act(async () => {
+            fireEvent.click(next);
+        });
+        expect(search).toBe("?page=2");
+        expect(api.listOrders).toHaveBeenLastCalledWith({
+            filters: [],
+            query: "",
+            skip: PAGE_SIZE,
+            limit: PAGE_SIZE
+        });
+        expect(footer(container)).toBe("26-27 of 602 / 3");
+
+        // the footer is shown again once the page is loaded, so its
+        // buttons are found again
+        await act(async () => {
+            fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+        });
+        expect(search).toBe("?page=3");
+        expect(
+            (
+                screen.getByRole("button", {
+                    name: "Next page"
+                }) as HTMLButtonElement
+            ).disabled
+        ).toBe(true);
+
+        await act(async () => {
+            fireEvent.click(
+                screen.getByRole("button", { name: "Previous page" })
+            );
+        });
+        expect(search).toBe("?page=2");
+    });
+
+    test("test_pages_unknown", async () => {
+        // without the total the next page is offered while the page is
+        // full, as there may be more orders after it
+        api.countOrders = vi.fn().mockRejectedValue(new Error("Forbidden"));
+        api.listOrders = vi
+            .fn()
+            .mockResolvedValue(
+                Array.from({ length: PAGE_SIZE }, (_, index) =>
+                    mockOrder({ id: index + 1, reference: `BD-${index + 1}` })
+                )
+            );
+        const { container } = await renderList();
+        expect(footer(container)).toBe(`1-${PAGE_SIZE}1 / 1`);
+        const next = screen.getByRole("button", { name: "Next page" });
+        expect((next as HTMLButtonElement).disabled).toBe(false);
+        cleanup();
+
+        api.listOrders = vi.fn().mockResolvedValue([mockOrder({ id: 1 })]);
+        await renderList();
+        expect(
+            (
+                screen.getByRole("button", {
+                    name: "Next page"
+                }) as HTMLButtonElement
+            ).disabled
+        ).toBe(true);
+    });
+});

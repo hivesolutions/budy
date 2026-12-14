@@ -1,0 +1,59 @@
+.home {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.home .content-header {
+    margin-bottom: 0;
+}
+
+.home-queues {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.home-queue {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 9px 16px;
+    border-bottom: 1px solid var(--color-gray-100);
+}
+
+.home-queue:last-child {
+    border-bottom: none;
+}
+
+.home-queue-count {
+    min-width: 36px;
+    font-family: var(--font-family-mono);
+    font-size: 16px;
+    font-weight: 500;
+    text-align: right;
+    color: var(--color-gray-400);
+}
+
+.home-queue-count-active {
+    color: var(--color-gray-900);
+}
+
+.home-queue-text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.home-queue-title {
+    font-weight: 500;
+}
+
+.home-queue-description {
+    color: var(--color-gray-500);
+}
+
+.home-queue-link {
+    flex: none;
+}

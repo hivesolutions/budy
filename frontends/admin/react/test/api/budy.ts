@@ -1,0 +1,200 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+
+import { BudyAPI } from "../../api/budy";
+
+describe("BudyAPITest", () => {
+    let api: BudyAPI;
+    let fetch: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+        api = new BudyAPI({
+            baseUrl: "https://budy.example.com",
+            sessionId: "sid"
+        });
+        fetch = vi
+            .fn()
+            .mockResolvedValue(
+                new Response(JSON.stringify([]), { status: 200 })
+            );
+        vi.stubGlobal("fetch", fetch);
+    });
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    test("test_login", async () => {
+        api = new BudyAPI({ baseUrl: "https://budy.example.com" });
+        fetch.mockResolvedValue(
+            new Response(
+                JSON.stringify({
+                    sid: "sid",
+                    session_id: "sid",
+                    username: "admin",
+                    tokens: ["admin"]
+                }),
+                { status: 200 }
+            )
+        );
+        expect((await api.login("admin", "secret")).username).toBe("admin");
+        expect(api.sessionId).toBe("sid");
+        expect(api.username).toBe("admin");
+        const [url, options] = fetch.mock.calls[0];
+        expect(url).toBe("https://budy.example.com/api/admin/login");
+        expect(options.method).toBe("POST");
+        expect(options.headers["X-Session-Id"]).toBe(undefined);
+        expect((options.body as URLSearchParams).get("username")).toBe("admin");
+        expect((options.body as URLSearchParams).get("password")).toBe(
+            "secret"
+        );
+    });
+
+    test("test_login_error", async () => {
+        // the message of the error of appier is shown, instead of its
+        // complete JSON object, as the reason of the failed login
+        api = new BudyAPI();
+        fetch.mockResolvedValue(
+            new Response(
+                JSON.stringify({
+                    result: "error",
+                    name: "OperationalError",
+                    message: "Invalid or expired password",
+                    code: 403
+                }),
+                { status: 403 }
+            )
+        );
+        await expect(api.login("admin", "wrong")).rejects.toThrow(
+            /^Invalid or expired password$/
+        );
+        expect(api.sessionId).toBe(null);
+    });
+
+    test("test_logout", async () => {
+        fetch.mockResolvedValue(new Response("true", { status: 200 }));
+        await api.logout();
+        const [url, options] = fetch.mock.calls[0];
+        expect(url).toBe("https://budy.example.com/api/admin/logout");
+        expect(options.method).toBe("POST");
+        expect(options.headers["X-Session-Id"]).toBe("sid");
+        expect(api.sessionId).toBe(null);
+        expect(api.username).toBe(null);
+    });
+
+    test("test_me", async () => {
+        fetch.mockResolvedValue(
+            new Response(JSON.stringify({ username: "admin", type: 3 }), {
+                status: 200
+            })
+        );
+        expect((await api.me()).username).toBe("admin");
+        const [url] = fetch.mock.calls[0];
+        expect(url).toBe("https://budy.example.com/api/admin/accounts/me");
+    });
+
+    test("test_list_orders", async () => {
+        const orders = [{ id: 1, reference: "BD-000001", status: "paid" }];
+        fetch.mockResolvedValue(
+            new Response(JSON.stringify(orders), { status: 200 })
+        );
+        expect(await api.listOrders()).toEqual(orders);
+        const [url, options] = fetch.mock.calls[0];
+        expect(url).toBe(
+            "https://budy.example.com/api/admin/models/order?sort=id%3Adescending"
+        );
+        expect(options.method).toBe(undefined);
+        expect(options.headers["X-Session-Id"]).toBe("sid");
+    });
+
+    test("test_list_orders_options", async () => {
+        // every filter is applied (as a repeated parameter) and the
+        // query is searched without considering the case
+        await api.listOrders({
+            filters: ["status:in:paid;invoiced", "store:not_null"],
+            query: "bd-0001",
+            skip: 50,
+            limit: 50,
+            sort: "date:descending"
+        });
+        const [url] = fetch.mock.calls[0];
+        const params = new URL(url).searchParams;
+        expect(params.getAll("find_d")).toEqual([
+            "status:in:paid;invoiced",
+            "store:not_null"
+        ]);
+        expect(params.get("find_s")).toBe("bd-0001");
+        expect(params.get("find_i")).toBe("1");
+        expect(params.get("skip")).toBe("50");
+        expect(params.get("limit")).toBe("50");
+        expect(params.get("sort")).toBe("date:descending");
+    });
+
+    test("test_list_orders_error", async () => {
+        fetch.mockResolvedValue(new Response("Proxy error", { status: 502 }));
+        await expect(api.listOrders()).rejects.toThrow(/^Proxy error$/);
+        fetch.mockResolvedValue(new Response("", { status: 500 }));
+        await expect(api.listOrders()).rejects.toThrow(
+            "Request failed with status 500"
+        );
+    });
+
+    test("test_get_order", async () => {
+        // the order is found by its (numeric) identifier, with its
+        // references loaded, from the list of the admin API
+        fetch.mockImplementation(
+            async () =>
+                new Response(
+                    JSON.stringify([{ id: 12, reference: "BD-000012" }]),
+                    { status: 200 }
+                )
+        );
+        expect((await api.getOrder(12)).reference).toBe("BD-000012");
+        expect((await api.getOrder("12")).reference).toBe("BD-000012");
+        const [url, options] = fetch.mock.calls[0];
+        const address = new URL(url);
+        expect(address.pathname).toBe("/api/admin/models/order");
+        expect(address.searchParams.getAll("find_d")).toEqual(["id:equals:12"]);
+        expect(address.searchParams.get("limit")).toBe("1");
+        expect(address.searchParams.get("eager_l")).toBe("1");
+        expect(address.searchParams.get("meta")).toBe(null);
+        expect(options.headers["X-Session-Id"]).toBe("sid");
+    });
+
+    test("test_get_order_missing", async () => {
+        await expect(api.getOrder(99)).rejects.toThrow(/^Order not found$/);
+    });
+
+    test("test_get_order_invalid", async () => {
+        // an identifier that is not a number is not found, without any
+        // request, so that it can't change the filters of the request
+        await expect(api.getOrder("12&find_d=id:gt:0")).rejects.toThrow(
+            /^Order not found$/
+        );
+        await expect(api.getOrder("6b206be7d943949a6c000005")).rejects.toThrow(
+            /^Order not found$/
+        );
+        await expect(api.getOrder("")).rejects.toThrow(/^Order not found$/);
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    test("test_list_stores", async () => {
+        const stores = [{ id: 1, name: "Loja Norte" }];
+        fetch.mockResolvedValue(
+            new Response(JSON.stringify(stores), { status: 200 })
+        );
+        expect(await api.listStores()).toEqual(stores);
+        const [url] = fetch.mock.calls[0];
+        expect(url).toBe(
+            "https://budy.example.com/api/admin/models/store?sort=name%3Aascending"
+        );
+    });
+
+    test("test_ping", async () => {
+        fetch.mockResolvedValue(
+            new Response(JSON.stringify({ time: 100 }), { status: 200 })
+        );
+        expect(await api.ping()).toEqual({ time: 100 });
+        const [url] = fetch.mock.calls[0];
+        expect(url).toBe("https://budy.example.com/api/admin/ping");
+    });
+});
