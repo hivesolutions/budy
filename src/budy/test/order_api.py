@@ -61,7 +61,7 @@ class OrderAPITest(unittest.TestCase):
         response = self.app.get("/api/orders/count", headers=headers)
 
         self.assertEqual(response.code, 200)
-        self.assertEqual(json.loads(response.data), dict(count=4))
+        self.assertEqual(json.loads(response.data.decode("utf-8")), dict(count=4))
 
         response = self.app.get(
             "/api/orders/count",
@@ -70,16 +70,16 @@ class OrderAPITest(unittest.TestCase):
         )
 
         self.assertEqual(response.code, 200)
-        self.assertEqual(json.loads(response.data), dict(count=2))
+        self.assertEqual(json.loads(response.data.decode("utf-8")), dict(count=2))
 
         response = self.app.get(
             "/api/orders/count",
-            query="find_d=status:in:paid;invoiced&find_d=store:is_null",
+            query="find_d=status:in:paid%3Binvoiced&find_d=store:is_null",
             headers=headers,
         )
 
         self.assertEqual(response.code, 200)
-        self.assertEqual(json.loads(response.data), dict(count=2))
+        self.assertEqual(json.loads(response.data.decode("utf-8")), dict(count=2))
 
         response = self.app.get(
             "/api/orders/count",
@@ -88,7 +88,7 @@ class OrderAPITest(unittest.TestCase):
         )
 
         self.assertEqual(response.code, 200)
-        self.assertEqual(json.loads(response.data), dict(count=0))
+        self.assertEqual(json.loads(response.data.decode("utf-8")), dict(count=0))
 
     def test_count_filters(self):
         if not budy.Order._is_mongo():
@@ -112,7 +112,7 @@ class OrderAPITest(unittest.TestCase):
         )
 
         self.assertEqual(response.code, 200)
-        self.assertEqual(json.loads(response.data), dict(count=2))
+        self.assertEqual(json.loads(response.data.decode("utf-8")), dict(count=2))
 
         response = self.app.get(
             "/api/orders/count",
@@ -122,21 +122,21 @@ class OrderAPITest(unittest.TestCase):
         )
 
         self.assertEqual(response.code, 200)
-        self.assertEqual(json.loads(response.data), dict(count=3))
+        self.assertEqual(json.loads(response.data.decode("utf-8")), dict(count=3))
 
         response = self.app.get(
             "/api/orders/count", query="find_s=bd-00000&find_i=1", headers=headers
         )
 
         self.assertEqual(response.code, 200)
-        self.assertEqual(json.loads(response.data), dict(count=5))
+        self.assertEqual(json.loads(response.data.decode("utf-8")), dict(count=5))
 
         response = self.app.get(
             "/api/orders/count", query="find_s=.%2A&find_i=1", headers=headers
         )
 
         self.assertEqual(response.code, 200)
-        self.assertEqual(json.loads(response.data), dict(count=0))
+        self.assertEqual(json.loads(response.data.decode("utf-8")), dict(count=0))
 
     def test_count_paging(self):
         self._create_order()
@@ -152,7 +152,7 @@ class OrderAPITest(unittest.TestCase):
         )
 
         self.assertEqual(response.code, 200)
-        self.assertEqual(json.loads(response.data), dict(count=3))
+        self.assertEqual(json.loads(response.data.decode("utf-8")), dict(count=3))
 
     def test_count_unauthenticated(self):
         self._create_order()
@@ -183,7 +183,7 @@ class OrderAPITest(unittest.TestCase):
             "/api/admin/login", query="username=admin&password=password"
         )
         self.assertEqual(response.code, 200)
-        session_id = json.loads(response.data)["session_id"]
+        session_id = json.loads(response.data.decode("utf-8"))["session_id"]
         return [("X_SESSION_ID", session_id)]
 
     def _create_order(self, status=None, paid=False, store=None, meta=None):
