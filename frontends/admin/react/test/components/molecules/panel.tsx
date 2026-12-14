@@ -18,6 +18,16 @@ describe("PanelTest", () => {
         expect(container.firstElementChild?.className).toBe("panel-header");
         expect(container.querySelector("ion-icon")).toBe(null);
         expect(container.querySelector(".panel-actions")).toBe(null);
+        expect(container.querySelector(".panel-description")).toBe(null);
+    });
+
+    test("test_panel_header_description", () => {
+        render(
+            <PanelHeader title="Payment" description="Paid 24 Nov, 21:07" />
+        );
+        const description = screen.getByText("Paid 24 Nov, 21:07");
+        expect(description.className).toBe("panel-description");
+        expect(description.parentElement?.className).toBe("panel-heading");
     });
 
     test("test_panel_header_icon", () => {

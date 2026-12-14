@@ -8,6 +8,7 @@ interface Column<T> {
     key: string;
     header: string;
     render: (item: T) => ReactNode;
+    align?: "left" | "right";
 }
 
 interface DataTableProps<T> {
@@ -17,7 +18,22 @@ interface DataTableProps<T> {
     emptyMessage?: string;
     header?: ReactNode;
     footer?: ReactNode;
+    onRowClick?: (item: T) => void;
 }
+
+/**
+ * Builds the class of the cells of a column, the right aligned
+ * ones (e.g. of amounts) having their own class.
+ */
+const cellClass = <T,>(col: Column<T>): string | undefined =>
+    col.align === "right" ? "data-table-right" : undefined;
+
+/**
+ * The controls that handle their own clicks inside a row, whose
+ * clicks don't also click the row (e.g. a link to the same page,
+ * that would then be opened twice).
+ */
+const CONTROLS = "a, button, input, select, textarea, label";
 
 export function DataTable<T>({
     columns,
@@ -25,7 +41,8 @@ export function DataTable<T>({
     loading = false,
     emptyMessage = "No data available",
     header,
-    footer
+    footer,
+    onRowClick
 }: DataTableProps<T>) {
     return (
         <Card style={["data-table-card"]}>
@@ -40,7 +57,12 @@ export function DataTable<T>({
                         <thead>
                             <tr>
                                 {columns.map((col) => (
-                                    <th key={col.key}>{col.header}</th>
+                                    <th
+                                        key={col.key}
+                                        className={cellClass(col)}
+                                    >
+                                        {col.header}
+                                    </th>
                                 ))}
                             </tr>
                         </thead>
@@ -56,10 +78,33 @@ export function DataTable<T>({
                                 </tr>
                             ) : (
                                 data.map((item, index) => (
-                                    <tr key={index}>
+                                    <tr
+                                        key={index}
+                                        className={
+                                            onRowClick
+                                                ? "data-table-row-clickable"
+                                                : undefined
+                                        }
+                                        onClick={
+                                            onRowClick
+                                                ? (event) => {
+                                                      const target =
+                                                          event.target as HTMLElement;
+                                                      if (
+                                                          target.closest(
+                                                              CONTROLS
+                                                          )
+                                                      )
+                                                          return;
+                                                      onRowClick(item);
+                                                  }
+                                                : undefined
+                                        }
+                                    >
                                         {columns.map((col) => (
                                             <td
                                                 key={col.key}
+                                                className={cellClass(col)}
                                                 data-label={col.header}
                                             >
                                                 {col.render(item)}

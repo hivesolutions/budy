@@ -6,6 +6,7 @@ import "./panel.css";
 
 interface PanelHeaderProps {
     title: string;
+    description?: ReactNode;
     icon?: string;
     actions?: ReactNode;
 }
@@ -17,15 +18,21 @@ interface PanelProps extends PanelHeaderProps {
 
 export const PanelHeader: FC<PanelHeaderProps> = ({
     title,
+    description,
     icon,
     actions
 }) => {
     return (
         <div className="panel-header">
-            <Title level={3} style={["panel-title"]}>
-                {icon && <Icon icon={icon} size="sm" />}
-                {title}
-            </Title>
+            <div className="panel-heading">
+                <Title level={3} style={["panel-title"]}>
+                    {icon && <Icon icon={icon} size="sm" />}
+                    {title}
+                </Title>
+                {description && (
+                    <span className="panel-description">{description}</span>
+                )}
+            </div>
             {actions && <div className="panel-actions">{actions}</div>}
         </div>
     );
@@ -33,6 +40,7 @@ export const PanelHeader: FC<PanelHeaderProps> = ({
 
 export const Panel: FC<PanelProps> = ({
     title,
+    description,
     icon,
     actions,
     children,
@@ -40,7 +48,12 @@ export const Panel: FC<PanelProps> = ({
 }) => {
     return (
         <Card style={["panel", ...style]}>
-            <PanelHeader title={title} icon={icon} actions={actions} />
+            <PanelHeader
+                title={title}
+                description={description}
+                icon={icon}
+                actions={actions}
+            />
             {children}
         </Card>
     );

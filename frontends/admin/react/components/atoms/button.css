@@ -54,6 +54,11 @@
     background-color: var(--color-gray-50);
 }
 
+.link.button-secondary,
+.link.button-secondary:hover {
+    color: var(--color-gray-700);
+}
+
 .button-danger {
     background-color: var(--color-error-700);
     border-color: var(--color-error-700);

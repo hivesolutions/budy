@@ -5,7 +5,7 @@ import "./filter-tabs.css";
 interface FilterTab<T extends string> {
     value: T;
     label: string;
-    count?: number;
+    count?: number | string;
 }
 
 interface FilterTabsProps<T extends string> {

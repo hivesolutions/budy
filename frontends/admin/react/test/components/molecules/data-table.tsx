@@ -1,6 +1,6 @@
 import React from "react";
-import { afterEach, describe, expect, test } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { DataTable } from "../../../components/molecules";
 
@@ -67,6 +67,65 @@ describe("DataTableTest", () => {
             "data-table-scroll"
         );
         expect(container.querySelector(".data-table-footer")).toBe(null);
+    });
+
+    test("test_render_align", () => {
+        // the right aligned columns (e.g. of amounts) align both their
+        // header and their cells, the other ones keeping no class
+        const { container } = render(
+            <DataTable
+                columns={[COLUMNS[0], { ...COLUMNS[1], align: "right" }]}
+                data={[{ name: "shop-1", count: 3 }]}
+            />
+        );
+        expect(
+            Array.from(container.querySelectorAll("th, td")).map(
+                (cell) => cell.className
+            )
+        ).toEqual(["", "data-table-right", "", "data-table-right"]);
+    });
+
+    test("test_row_click", () => {
+        const onRowClick = vi.fn();
+        const { container } = render(
+            <DataTable
+                columns={[
+                    ...COLUMNS,
+                    {
+                        key: "link",
+                        header: "Link",
+                        render: (item: MockItem) => (
+                            <a href={`#${item.name}`}>{item.name}</a>
+                        )
+                    }
+                ]}
+                data={[
+                    { name: "shop-1", count: 3 },
+                    { name: "shop-2", count: 2 }
+                ]}
+                onRowClick={onRowClick}
+            />
+        );
+        const rows = container.querySelectorAll("tbody tr");
+        expect(rows[0].className).toBe("data-table-row-clickable");
+        fireEvent.click(rows[1].querySelector("b")!);
+        expect(onRowClick).toHaveBeenCalledTimes(1);
+        expect(onRowClick).toHaveBeenCalledWith({ name: "shop-2", count: 2 });
+
+        // the controls of a row handle their own clicks, so that a link
+        // to the page of the row doesn't open it twice
+        fireEvent.click(screen.getByRole("link", { name: "shop-1" }));
+        expect(onRowClick).toHaveBeenCalledTimes(1);
+    });
+
+    test("test_row_click_missing", () => {
+        const { container } = render(
+            <DataTable
+                columns={COLUMNS}
+                data={[{ name: "shop-1", count: 3 }]}
+            />
+        );
+        expect(container.querySelector("tbody tr")?.className).toBe("");
     });
 
     test("test_render_empty", () => {

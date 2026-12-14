@@ -10,4 +10,7 @@ export { Panel, PanelHeader } from "./panel";
 export { ProtectedRoute } from "./protected-route";
 export { SideBar } from "./side-bar";
 export { StatCard } from "./stat-card";
+export { Timeline } from "./timeline";
 export { TopBar } from "./top-bar";
+
+export type { TimelineEvent } from "./timeline";
