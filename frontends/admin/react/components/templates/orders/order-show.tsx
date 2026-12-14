@@ -1,27 +1,32 @@
 import React, { FC, ReactNode, useCallback, useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useParams } from "react-router-dom";
 import {
-    cardOutline,
-    cubeOutline,
-    documentTextOutline,
-    gitNetworkOutline,
-    personOutline
+    arrowBackOutline,
+    chevronBackOutline,
+    chevronForwardOutline,
+    cubeOutline
 } from "ionicons/icons";
 
 import { useAPI } from "../../../hooks";
 import { Address, Order, OrderLine, Product } from "../../../api/budy";
-import { Button, Status, Tag, Text } from "../../atoms";
+import { Icon, Link, Status, Tag } from "../../atoms";
 import {
     ContentHeader,
     DataTable,
     DetailGrid,
     ErrorBox,
-    PanelHeader
+    Panel,
+    PanelHeader,
+    Timeline
 } from "../../molecules";
+import { TimelineEvent } from "../../molecules";
 import {
+    formatDate,
     formatMoney,
+    formatName,
     formatQuantity,
     formatTimestamp,
+    orderCustomer,
     orderFulfilment,
     orderOmniTime,
     orderPayment,
@@ -55,7 +60,7 @@ const FULFILMENT_TITLES = new Map<string, [string, string?]>([
 export const formatAddress = (address?: Address | number | null): ReactNode => {
     if (!address || typeof address !== "object") return "-";
     const lines = [
-        [address.first_name, address.last_name].filter(Boolean).join(" "),
+        formatName(address),
         [address.address, address.address_extra].filter(Boolean).join(", "),
         [address.postal_code, address.city].filter(Boolean).join(" "),
         [address.state, address.country].filter(Boolean).join(", ")
@@ -70,14 +75,87 @@ export const formatAddress = (address?: Address | number | null): ReactNode => {
     );
 };
 
+/**
+ * Builds the events of the timeline of an order, newest first, from
+ * the moments it records: its creation, its payment and its import
+ * into Omni.
+ */
+export const orderEvents = (order: Order): TimelineEvent[] => {
+    const lines = (order.lines ?? []).length;
+    const method = orderPaymentMethod(order);
+    const omniTime = orderOmniTime(order);
+    const events: (TimelineEvent & { at: number })[] = [
+        {
+            at: order.created,
+            time: formatDate(order.created),
+            title: "Order placed",
+            detail: `${lines} ${lines === 1 ? "line" : "lines"}`
+        }
+    ];
+    if (order.paid && order.date) {
+        events.push({
+            at: order.date,
+            time: formatDate(order.date),
+            title: "Paid",
+            detail: [method, formatMoney(order.total, order.currency)]
+                .filter(Boolean)
+                .join(", "),
+            variant: "success"
+        });
+    }
+    if (omniTime !== null) {
+        const identifier = order.meta?.omni_sale_identifier;
+        events.push({
+            at: omniTime,
+            time: formatDate(omniTime),
+            title: "Imported into Omni",
+            detail: identifier ? `Sale ${identifier}` : undefined,
+            variant: "info"
+        });
+    }
+    return events
+        .sort((a, b) => b.at - a.at)
+        .map(({ at: _at, ...event }) => event);
+};
+
 const lineProduct = (line: OrderLine): Product | null =>
     line.product && typeof line.product === "object" ? line.product : null;
+
+const SideSection: FC<{ title: string; children: ReactNode }> = ({
+    title,
+    children
+}) => (
+    <section className="order-show-section">
+        <h3 className="order-show-section-title">{title}</h3>
+        {children}
+    </section>
+);
+
+const SummaryRow: FC<{
+    label: ReactNode;
+    value: ReactNode;
+    total?: boolean;
+}> = ({ label, value, total }) => (
+    <div
+        className={
+            total
+                ? "order-show-summary-row order-show-summary-total"
+                : "order-show-summary-row"
+        }
+    >
+        <span>{label}</span>
+        <span>{value}</span>
+    </div>
+);
 
 export const OrderShow: FC = () => {
     const api = useAPI();
     const { id } = useParams<{ id: string }>();
-    const navigate = useNavigate();
     const [order, setOrder] = useState<Order | null>(null);
+    const [neighbours, setNeighbours] = useState<[boolean, boolean]>([
+        false,
+        false
+    ]);
     const [error, setError] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
 
@@ -86,7 +164,19 @@ export const OrderShow: FC = () => {
         setLoading(true);
         setError(null);
         try {
-            setOrder(await api.getOrder(id));
+            const data = await api.getOrder(id);
+            setOrder(data);
+
+            // the previous (older) and next (newer) orders are only
+            // linked when they exist, as an order may be deleted
+            const counts = await Promise.all(
+                [data.id - 1, data.id + 1].map((neighbour) =>
+                    api
+                        .countOrders({ filters: [`id:equals:${neighbour}`] })
+                        .catch(() => 0)
+                )
+            );
+            setNeighbours([counts[0] > 0, counts[1] > 0]);
         } catch (err) {
             setOrder(null);
             setError(err instanceof Error ? err.message : "Order not found");
@@ -100,19 +190,17 @@ export const OrderShow: FC = () => {
     }, [fetchOrder]);
 
     const back = (
-        <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => navigate("/orders")}
-        >
-            Back to Orders
-        </Button>
+        <Link to="/orders" style={["order-show-back"]}>
+            <Icon icon={arrowBackOutline} size="sm" />
+            Orders
+        </Link>
     );
 
     if (!order) {
         return (
             <div className="order-show">
-                <ContentHeader title="Order" actions={back} />
+                {back}
+                <ContentHeader title="Order" />
                 {error ? (
                     <ErrorBox message={error} />
                 ) : (
@@ -123,6 +211,7 @@ export const OrderShow: FC = () => {
     }
 
     const store = orderStore(order);
+    const customer = orderCustomer(order);
     const [payment, paymentVariant] = orderPayment(order);
     const fulfilment = orderFulfilment(order);
     const method = orderPaymentMethod(order);
@@ -138,9 +227,34 @@ export const OrderShow: FC = () => {
         order.account && typeof order.account === "object"
             ? order.account
             : null;
+    const shippingId =
+        order.shipping_address && typeof order.shipping_address === "object"
+            ? order.shipping_address.id
+            : order.shipping_address;
+    const billingId =
+        order.billing_address && typeof order.billing_address === "object"
+            ? order.billing_address.id
+            : order.billing_address;
+    const tracking = order.tracking_number ? (
+        trackingUrl ? (
+            <a href={trackingUrl} target="_blank" rel="noopener noreferrer">
+                {order.tracking_number}
+            </a>
+        ) : (
+            order.tracking_number
+        )
+    ) : null;
+    const paidLabel = order.paid
+        ? order.date
+            ? `Paid ${formatDate(order.date)}`
+            : "Paid"
+        : order.status === "waiting_payment"
+          ? "Waiting payment"
+          : "Not paid";
 
     return (
         <div className="order-show">
+            {back}
             <ContentHeader
                 title={order.reference}
                 meta={
@@ -154,13 +268,68 @@ export const OrderShow: FC = () => {
                     </span>
                 }
                 description={[
-                    formatTimestamp(order.date ?? order.created),
-                    order.email,
+                    formatDate(order.date ?? order.created),
+                    customer || order.email,
                     formatMoney(order.total, order.currency)
                 ]
                     .filter(Boolean)
                     .join(" · ")}
-                actions={back}
+                actions={
+                    <>
+                        {neighbours[0] ? (
+                            <Link
+                                to={`/orders/${order.id - 1}`}
+                                style={[
+                                    "button",
+                                    "button-secondary",
+                                    "button-sm",
+                                    "order-show-step"
+                                ]}
+                                aria-label="Previous order"
+                                title="Previous order"
+                            >
+                                <Icon icon={chevronBackOutline} size="sm" />
+                            </Link>
+                        ) : (
+                            <span
+                                className="button button-secondary button-sm order-show-step order-show-step-disabled"
+                                aria-hidden="true"
+                            >
+                                <Icon icon={chevronBackOutline} size="sm" />
+                            </span>
+                        )}
+                        {neighbours[1] ? (
+                            <Link
+                                to={`/orders/${order.id + 1}`}
+                                style={[
+                                    "button",
+                                    "button-secondary",
+                                    "button-sm",
+                                    "order-show-step"
+                                ]}
+                                aria-label="Next order"
+                                title="Next order"
+                            >
+                                <Icon icon={chevronForwardOutline} size="sm" />
+                            </Link>
+                        ) : (
+                            <span
+                                className="button button-secondary button-sm order-show-step order-show-step-disabled"
+                                aria-hidden="true"
+                            >
+                                <Icon icon={chevronForwardOutline} size="sm" />
+                            </span>
+                        )}
+                        <a
+                            className="button button-secondary button-sm"
+                            href={`${api.baseUrl}/api/orders/${order.id}/report`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                        >
+                            Report
+                        </a>
+                    </>
+                }
             />
             <div className="order-show-columns">
                 <div className="order-show-main">
@@ -168,13 +337,12 @@ export const OrderShow: FC = () => {
                         header={
                             <PanelHeader
                                 title={(store && pickupTitle) || title}
-                                icon={cubeOutline}
-                                actions={
-                                    store
-                                        ? `Store pickup at ${store}`
-                                        : order.tracking_number
-                                          ? `CTT · ${order.tracking_number}`
-                                          : undefined
+                                description={
+                                    store ? (
+                                        `Store pickup at ${store}`
+                                    ) : tracking ? (
+                                        <>CTT · {tracking}</>
+                                    ) : undefined
                                 }
                             />
                         }
@@ -186,17 +354,36 @@ export const OrderShow: FC = () => {
                                     const product = lineProduct(line);
                                     return (
                                         <span className="order-show-product">
-                                            <span>
-                                                {product?.short_description ||
-                                                    "-"}
-                                            </span>
-                                            <span className="order-show-detail">
-                                                {[
-                                                    product?.product_id,
-                                                    line.size_s
-                                                ]
-                                                    .filter(Boolean)
-                                                    .join(" · ")}
+                                            {product?.thumbnail_url ? (
+                                                <img
+                                                    className="order-show-thumb"
+                                                    src={product.thumbnail_url}
+                                                    alt=""
+                                                />
+                                            ) : (
+                                                <span className="order-show-thumb">
+                                                    <Icon
+                                                        icon={cubeOutline}
+                                                        size="sm"
+                                                    />
+                                                </span>
+                                            )}
+                                            <span className="order-show-product-text">
+                                                <span className="order-show-product-name">
+                                                    {product?.short_description ||
+                                                        "-"}
+                                                </span>
+                                                <span className="order-show-detail">
+                                                    {[
+                                                        product?.sku ||
+                                                            product?.product_id,
+                                                        product?.category_s,
+                                                        line.size_s &&
+                                                            `size ${line.size_s}`
+                                                    ]
+                                                        .filter(Boolean)
+                                                        .join(" · ")}
+                                                </span>
                                             </span>
                                         </span>
                                     );
@@ -205,21 +392,38 @@ export const OrderShow: FC = () => {
                             {
                                 key: "price",
                                 header: "Price",
-                                render: (line: OrderLine) =>
-                                    formatMoney(
-                                        line.price,
-                                        line.currency ?? order.currency
-                                    )
+                                align: "right" as const,
+                                render: (line: OrderLine) => {
+                                    const product = lineProduct(line);
+                                    const currency =
+                                        line.currency ?? order.currency;
+                                    const compare = product?.price_compare;
+                                    return (
+                                        <span className="order-show-price">
+                                            {formatMoney(line.price, currency)}
+                                            {compare && compare > line.price ? (
+                                                <span className="order-show-price-was">
+                                                    {formatMoney(
+                                                        compare,
+                                                        currency
+                                                    )}
+                                                </span>
+                                            ) : null}
+                                        </span>
+                                    );
+                                }
                             },
                             {
                                 key: "quantity",
                                 header: "Qty",
+                                align: "right" as const,
                                 render: (line: OrderLine) =>
                                     formatQuantity(line.quantity)
                             },
                             {
                                 key: "total",
                                 header: "Total",
+                                align: "right" as const,
                                 render: (line: OrderLine) =>
                                     formatMoney(
                                         line.total,
@@ -230,187 +434,173 @@ export const OrderShow: FC = () => {
                         data={lines}
                         emptyMessage="No lines in this order"
                     />
-                    <DetailGrid
-                        header={
-                            <PanelHeader
-                                title="Payment"
-                                icon={cardOutline}
-                                actions={
-                                    order.paid
-                                        ? method
-                                            ? `Paid by ${method}`
-                                            : "Paid"
-                                        : "Not paid"
-                                }
-                            />
-                        }
-                        fields={[
-                            {
-                                label: `Subtotal · ${formatQuantity(
+                    <Panel title="Payment" description={paidLabel}>
+                        <div className="order-show-summary">
+                            <SummaryRow
+                                label={`Subtotal · ${formatQuantity(
                                     order.quantity ?? 0
-                                )} items`,
-                                value: formatMoney(
+                                )} ${order.quantity === 1 ? "item" : "items"}`}
+                                value={formatMoney(
                                     order.sub_total,
                                     order.currency
-                                )
-                            },
-                            ...(order.discount
-                                ? [
-                                      {
-                                          label: "Discount",
-                                          value: formatMoney(
-                                              -order.discount,
+                                )}
+                            />
+                            {order.discount ? (
+                                <SummaryRow
+                                    label="Discount"
+                                    value={formatMoney(
+                                        -order.discount,
+                                        order.currency
+                                    )}
+                                />
+                            ) : null}
+                            <SummaryRow
+                                label="Shipping"
+                                value={
+                                    order.shipping_cost
+                                        ? formatMoney(
+                                              order.shipping_cost,
                                               order.currency
                                           )
-                                      }
-                                  ]
-                                : []),
-                            {
-                                label: "Shipping",
-                                value: order.shipping_cost
-                                    ? formatMoney(
-                                          order.shipping_cost,
-                                          order.currency
-                                      )
-                                    : store
-                                      ? "Free (store pickup)"
-                                      : "Free"
-                            },
-                            {
-                                label: "Taxes",
-                                value: formatMoney(order.taxes, order.currency)
-                            },
-                            {
-                                label: "Total",
-                                value: (
-                                    <strong>
-                                        {formatMoney(
-                                            order.total,
-                                            order.currency
-                                        )}
-                                    </strong>
-                                )
-                            }
-                        ]}
-                    />
+                                        : store
+                                          ? "Free (store pickup)"
+                                          : "Free"
+                                }
+                            />
+                            <SummaryRow
+                                label="Taxes"
+                                value={formatMoney(order.taxes, order.currency)}
+                            />
+                            <SummaryRow
+                                label="Total"
+                                value={formatMoney(order.total, order.currency)}
+                                total
+                            />
+                            <SummaryRow
+                                label={[
+                                    order.paid
+                                        ? "Paid by customer"
+                                        : "Expected",
+                                    method
+                                ]
+                                    .filter(Boolean)
+                                    .join(" · ")}
+                                value={formatMoney(order.total, order.currency)}
+                            />
+                        </div>
+                    </Panel>
+                    <Panel title="Timeline">
+                        <Timeline events={orderEvents(order)} />
+                    </Panel>
                 </div>
                 <div className="order-show-side">
-                    <DetailGrid
-                        header={
-                            <PanelHeader
-                                title="Notes"
-                                icon={documentTextOutline}
-                            />
-                        }
-                        fields={[
-                            {
-                                label: "Customer",
-                                value: order.notes || (
-                                    <Text variant="secondary">
-                                        No notes from the customer
-                                    </Text>
-                                )
-                            },
-                            {
-                                label: "Gift",
-                                value:
-                                    order.gift_wrap || order.gift_slip ? (
-                                        <span className="order-show-tags">
-                                            {order.gift_wrap && (
-                                                <Tag>Gift wrap</Tag>
-                                            )}
-                                            {order.gift_slip && (
-                                                <Tag>Gift slip</Tag>
-                                            )}
-                                        </span>
-                                    ) : (
-                                        "-"
-                                    )
-                            }
-                        ]}
-                    />
-                    <DetailGrid
-                        header={
-                            <PanelHeader
-                                title="Customer"
-                                icon={personOutline}
-                            />
-                        }
-                        fields={[
-                            { label: "Email", value: order.email || "-" },
-                            {
-                                label: "Account",
-                                value: account ? account.username : "Guest"
-                            },
-                            store
-                                ? { label: "Pickup", value: store }
-                                : {
-                                      label: "Shipping address",
-                                      value: formatAddress(
-                                          order.shipping_address
-                                      )
-                                  },
-                            {
-                                label: "Billing address",
-                                value: formatAddress(order.billing_address)
-                            }
-                        ]}
-                    />
-                    <DetailGrid
-                        header={
-                            <PanelHeader
-                                title="Integrations"
-                                icon={gitNetworkOutline}
-                            />
-                        }
-                        fields={[
-                            {
-                                label: "Omni",
-                                value:
-                                    omniTime !== null ? (
-                                        <span className="order-show-stack">
-                                            <Status variant="success">
-                                                Imported
-                                            </Status>
-                                            <span className="order-show-detail">
-                                                {[
-                                                    order.meta
-                                                        ?.omni_sale_identifier,
-                                                    formatTimestamp(omniTime)
-                                                ]
-                                                    .filter(Boolean)
-                                                    .join(" · ")}
-                                            </span>
-                                        </span>
-                                    ) : order.paid ? (
-                                        <Status variant="warning">
-                                            Not imported
+                    <Panel title="Notes">
+                        <div className="order-show-notes">
+                            {order.notes ? (
+                                <p className="order-show-note">{order.notes}</p>
+                            ) : (
+                                <p className="order-show-muted">
+                                    No notes from the customer
+                                </p>
+                            )}
+                            {(order.gift_wrap || order.gift_slip) && (
+                                <span className="order-show-tags">
+                                    {order.gift_wrap && <Tag>Gift wrap</Tag>}
+                                    {order.gift_slip && <Tag>Gift slip</Tag>}
+                                </span>
+                            )}
+                        </div>
+                    </Panel>
+                    <Panel title="Customer">
+                        <SideSection title="Contact">
+                            <span className="order-show-contact">
+                                {customer || order.email || "-"}
+                            </span>
+                            {customer && order.email && (
+                                <span className="order-show-detail">
+                                    {order.email}
+                                </span>
+                            )}
+                            <span className="order-show-muted">
+                                {account
+                                    ? `Account ${account.username}`
+                                    : "Guest"}
+                            </span>
+                        </SideSection>
+                        {store ? (
+                            <SideSection title="Pickup">{store}</SideSection>
+                        ) : (
+                            <SideSection title="Shipping address">
+                                {formatAddress(order.shipping_address)}
+                            </SideSection>
+                        )}
+                        <SideSection title="Billing address">
+                            {billingId && billingId === shippingId ? (
+                                <span className="order-show-muted">
+                                    Same as shipping
+                                </span>
+                            ) : (
+                                formatAddress(order.billing_address)
+                            )}
+                        </SideSection>
+                    </Panel>
+                    <Panel title="Integrations">
+                        <SideSection title="Omni">
+                            {omniTime !== null ? (
+                                <>
+                                    <span className="order-show-inline">
+                                        <Status variant="success">
+                                            Imported
                                         </Status>
-                                    ) : (
-                                        "-"
-                                    )
-                            },
-                            {
-                                label: "Delivery",
-                                value: store ? "Store pickup" : "CTT"
-                            },
-                            {
-                                label: "Tracking",
-                                value:
-                                    order.tracking_number && trackingUrl ? (
-                                        <a
-                                            href={trackingUrl}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
+                                        <span
+                                            className="order-show-muted"
+                                            title={formatTimestamp(omniTime)}
                                         >
-                                            {order.tracking_number}
-                                        </a>
-                                    ) : (
-                                        order.tracking_number || "-"
-                                    )
-                            }
-                        ]}
-                    />
+                                            {formatDate(omniTime)}
+                                        </span>
+                                    </span>
+                                    {order.meta?.omni_sale_identifier ? (
+                                        <span className="order-show-detail">
+                                            {String(
+                                                order.meta.omni_sale_identifier
+                                            )}
+                                        </span>
+                                    ) : null}
+                                </>
+                            ) : order.paid ? (
+                                <Status variant="warning">Not imported</Status>
+                            ) : (
+                                <span className="order-show-muted">
+                                    Waiting payment
+                                </span>
+                            )}
+                        </SideSection>
+                        <SideSection
+                            title={store ? "Store pickup" : "Delivery"}
+                        >
+                            {store ? (
+                                store
+                            ) : (
+                                <>
+                                    <span>CTT</span>
+                                    {tracking && (
+                                        <span className="order-show-detail">
+                                            {tracking}
+                                        </span>
+                                    )}
+                                </>
+                            )}
+                        </SideSection>
+                        <SideSection title="Inventory">
+                            {order.inventory_decremented ? (
+                                <Status variant="success">Decremented</Status>
+                            ) : (
+                                <span className="order-show-muted">
+                                    Not decremented yet
+                                </span>
+                            )}
+                        </SideSection>
+                    </Panel>
                 </div>
             </div>
         </div>

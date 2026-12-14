@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
+    formatDate,
+    formatDay,
     formatDuration,
     formatRelativeTime,
     formatTime,
@@ -59,6 +61,26 @@ describe("DateTest", () => {
     test("test_format_time_missing", () => {
         expect(formatTime(undefined)).toBe("-");
         expect(formatTime(null as unknown as number)).toBe("-");
+    });
+
+    test("test_format_date", () => {
+        // the dates of the current year leave out their year, the
+        // time of day being in 24 hours, as the rest of the admin
+        expect(
+            formatDate(new Date(2026, 10, 24, 23, 38).getTime() / 1000)
+        ).toBe("24 Nov, 23:38");
+        expect(formatDate(new Date(2026, 0, 3, 9, 5).getTime() / 1000)).toBe(
+            "3 Jan, 09:05"
+        );
+        expect(formatDate(new Date(2025, 11, 31, 18, 0).getTime() / 1000)).toBe(
+            "31 Dec 2025, 18:00"
+        );
+        expect(formatDate(undefined)).toBe("-");
+        expect(formatDate(null)).toBe("-");
+    });
+
+    test("test_format_day", () => {
+        expect(formatDay(NOW)).toBe("Thursday, 15 October 2026");
     });
 
     test("test_format_duration", () => {

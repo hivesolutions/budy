@@ -13,7 +13,8 @@ import { BudyAPI, Order } from "../../../../api/budy";
 import { APIContext } from "../../../../contexts";
 import {
     OrderShow,
-    formatAddress
+    formatAddress,
+    orderEvents
 } from "../../../../components/templates/orders/order-show";
 
 const NOW = new Date(2026, 9, 15, 14, 33, 12).getTime() / 1000;
@@ -32,7 +33,7 @@ const mockOrder = (values: Partial<Order>): Order =>
         status: "invoiced",
         paid: true,
         created: NOW - 3600,
-        date: NOW - 3600,
+        date: NOW - 3540,
         email: "ana@example.com",
         currency: null,
         quantity: 3,
@@ -46,6 +47,7 @@ const mockOrder = (values: Partial<Order>): Order =>
         gift_slip: false,
         tracking_number: null,
         tracking_url: null,
+        inventory_decremented: true,
         payment_data: { engine: "stripe", type: "visa" },
         meta: {
             omni_timestamp: NOW - 1800,
@@ -63,7 +65,7 @@ const mockOrder = (values: Partial<Order>): Order =>
             city: "Porto",
             country: "PT"
         },
-        billing_address: null,
+        billing_address: 1,
         lines: [
             {
                 id: 1,
@@ -74,7 +76,10 @@ const mockOrder = (values: Partial<Order>): Order =>
                 product: {
                     id: 1,
                     short_description: "Silver ring",
-                    product_id: "123456789012"
+                    sku: "0204ANE2472",
+                    category_s: "Aneis",
+                    thumbnail_url: "https://budy.example.com/ring.png",
+                    price_compare: 12.5
                 }
             },
             { id: 2, quantity: 1, price: 10, total: 10, product: 3 },
@@ -101,24 +106,34 @@ describe("OrderShowTest", () => {
         return result;
     };
 
-    const field = (container: HTMLElement, label: string) =>
-        Array.from(container.querySelectorAll(".detail-grid-row"))
+    const section = (container: HTMLElement, title: string) =>
+        Array.from(container.querySelectorAll(".order-show-section"))
             .find(
-                (row) =>
-                    row.querySelector(".detail-grid-label")?.textContent ===
-                    label
+                (section) =>
+                    section.querySelector(".order-show-section-title")
+                        ?.textContent === title
             )
-            ?.querySelector(".detail-grid-value")?.textContent;
+            ?.textContent?.slice(title.length);
+
+    const summary = (container: HTMLElement) =>
+        Array.from(container.querySelectorAll(".order-show-summary-row")).map(
+            (row) => Array.from(row.children).map((cell) => cell.textContent)
+        );
 
     beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(NOW * 1000);
         location = "";
         api = {
-            getOrder: vi.fn().mockResolvedValue(mockOrder({}))
+            baseUrl: "",
+            getOrder: vi.fn().mockResolvedValue(mockOrder({})),
+            countOrders: vi.fn().mockResolvedValue(1)
         } as unknown as BudyAPI;
     });
 
     afterEach(() => {
         cleanup();
+        vi.useRealTimers();
     });
 
     test("test_format_address", () => {
@@ -136,9 +151,62 @@ describe("OrderShowTest", () => {
         ).toEqual(["Porto", "Porto"]);
     });
 
+    test("test_order_events", () => {
+        // the events are the moments the order records, newest first
+        expect(orderEvents(mockOrder({}))).toEqual([
+            {
+                time: "15 Oct, 14:03",
+                title: "Imported into Omni",
+                detail: "Sale FS 2026/1043",
+                variant: "info"
+            },
+            {
+                time: "15 Oct, 13:34",
+                title: "Paid",
+                detail: "Card, 33.00",
+                variant: "success"
+            },
+            {
+                time: "15 Oct, 13:33",
+                title: "Order placed",
+                detail: "3 lines"
+            }
+        ]);
+
+        // an order not paid (or paid with no date) has only been
+        // placed, and an import into Omni may have no identifier
+        expect(
+            orderEvents(
+                mockOrder({ paid: false, date: null, meta: {}, lines: [1] })
+            )
+        ).toEqual([
+            {
+                time: "15 Oct, 13:33",
+                title: "Order placed",
+                detail: "1 line"
+            }
+        ]);
+        expect(
+            orderEvents(
+                mockOrder({
+                    date: null,
+                    lines: undefined,
+                    payment_data: {},
+                    meta: { omni_timestamp: NOW }
+                })
+            ).map((event) => [event.title, event.detail])
+        ).toEqual([
+            ["Imported into Omni", undefined],
+            ["Order placed", "0 lines"]
+        ]);
+    });
+
     test("test_render", async () => {
         const { container } = await renderShow();
         expect(api.getOrder).toHaveBeenCalledWith("12");
+        expect(
+            screen.getByRole("link", { name: "Orders" }).getAttribute("href")
+        ).toBe("/orders");
         expect(screen.getByRole("heading", { name: "BD-000012" }).tagName).toBe(
             "H1"
         );
@@ -151,48 +219,93 @@ describe("OrderShowTest", () => {
             ["Invoiced", "status status-info"]
         ]);
         expect(
-            screen.getByText(
-                `${new Date((NOW - 3600) * 1000).toLocaleString()} · ana@example.com · 33.00`
-            )
+            screen.getByText("15 Oct, 13:34 · Ana Silva · 33.00")
         ).toBeTruthy();
 
-        // the lines show the products that are loaded, the ones that
-        // are not (only their identifiers) without their description
+        // the previous and next orders are linked when they exist, and
+        // the report of the order is opened in a page of its own
+        expect(api.countOrders).toHaveBeenCalledWith({
+            filters: ["id:equals:11"]
+        });
+        expect(api.countOrders).toHaveBeenCalledWith({
+            filters: ["id:equals:13"]
+        });
+        expect(
+            screen
+                .getByRole("link", { name: "Previous order" })
+                .getAttribute("href")
+        ).toBe("/orders/11");
+        expect(
+            screen
+                .getByRole("link", { name: "Next order" })
+                .getAttribute("href")
+        ).toBe("/orders/13");
+        const report = screen.getByRole("link", { name: "Report" });
+        expect(report.getAttribute("href")).toBe("/api/orders/12/report");
+        expect(report.getAttribute("target")).toBe("_blank");
+        expect(report.getAttribute("rel")).toBe("noopener noreferrer");
+
+        // the lines show the products that are loaded, with their
+        // thumbnail and their price before the discount, and the ones
+        // that are not (only their identifiers) without them
         expect(
             screen.getByRole("heading", { name: "Invoiced, to send" })
         ).toBeTruthy();
         const lines = Array.from(
             container.querySelectorAll(".order-show-main tbody tr")
-        ).map((row) =>
-            Array.from(row.querySelectorAll("td")).map(
-                (cell) => cell.textContent
-            )
         );
-        expect(lines).toEqual([
-            ["Silver ring123456789012 · M", "10.00", "2", "20.00"],
+        expect(
+            lines.map((row) =>
+                Array.from(row.querySelectorAll("td")).map(
+                    (cell) => cell.textContent
+                )
+            )
+        ).toEqual([
+            [
+                "Silver ring0204ANE2472 · Aneis · size M",
+                "10.0012.50",
+                "2",
+                "20.00"
+            ],
             ["-", "10.00", "1", "10.00"]
         ]);
+        expect(lines[0].querySelector("img")?.getAttribute("src")).toBe(
+            "https://budy.example.com/ring.png"
+        );
+        expect(lines[1].querySelector("img")).toBe(null);
+        expect(
+            container.querySelector(".order-show-price-was")?.textContent
+        ).toBe("12.50");
 
-        expect(screen.getByText("Paid by visa")).toBeTruthy();
-        expect(field(container, "Subtotal · 3 items")).toBe("30.00");
-        expect(field(container, "Discount")).toBe(undefined);
-        expect(field(container, "Shipping")).toBe("3.00");
-        expect(field(container, "Taxes")).toBe("6.17");
-        expect(field(container, "Total")).toBe("33.00");
+        expect(screen.getByText("Paid 15 Oct, 13:34")).toBeTruthy();
+        expect(summary(container)).toEqual([
+            ["Subtotal · 3 items", "30.00"],
+            ["Shipping", "3.00"],
+            ["Taxes", "6.17"],
+            ["Total", "33.00"],
+            ["Paid by customer · Card", "33.00"]
+        ]);
+        expect(
+            Array.from(container.querySelectorAll(".timeline-title")).map(
+                (title) => title.textContent
+            )
+        ).toEqual(["Imported into Omni", "Paid", "Order placed"]);
 
-        expect(field(container, "Customer")).toBe("No notes from the customer");
-        expect(field(container, "Gift")).toBe("-");
-        expect(field(container, "Email")).toBe("ana@example.com");
-        expect(field(container, "Account")).toBe("ana");
-        expect(field(container, "Shipping address")).toBe(
+        expect(screen.getByText("No notes from the customer")).toBeTruthy();
+        expect(container.querySelector(".order-show-tags")).toBe(null);
+        expect(section(container, "Contact")).toBe(
+            "Ana Silvaana@example.comAccount ana"
+        );
+        expect(section(container, "Shipping address")).toBe(
             "Ana SilvaRua das Flores 12, 2 Esq4050-262 PortoPT"
         );
-        expect(field(container, "Billing address")).toBe("-");
-        expect(field(container, "Omni")).toBe(
-            `ImportedFS 2026/1043 · ${new Date((NOW - 1800) * 1000).toLocaleString()}`
+        expect(section(container, "Billing address")).toBe("Same as shipping");
+        expect(section(container, "Pickup")).toBe(undefined);
+        expect(section(container, "Omni")).toBe(
+            "Imported15 Oct, 14:03FS 2026/1043"
         );
-        expect(field(container, "Delivery")).toBe("CTT");
-        expect(field(container, "Tracking")).toBe("-");
+        expect(section(container, "Delivery")).toBe("CTT");
+        expect(section(container, "Inventory")).toBe("Decremented");
     });
 
     test("test_render_pickup", async () => {
@@ -210,10 +323,14 @@ describe("OrderShowTest", () => {
             screen.getByRole("heading", { name: "Ready for pickup" })
         ).toBeTruthy();
         expect(screen.getByText("Store pickup at Loja Norte")).toBeTruthy();
-        expect(field(container, "Shipping")).toBe("Free (store pickup)");
-        expect(field(container, "Pickup")).toBe("Loja Norte");
-        expect(field(container, "Shipping address")).toBe(undefined);
-        expect(field(container, "Delivery")).toBe("Store pickup");
+        expect(summary(container)[1]).toEqual([
+            "Shipping",
+            "Free (store pickup)"
+        ]);
+        expect(section(container, "Pickup")).toBe("Loja Norte");
+        expect(section(container, "Shipping address")).toBe(undefined);
+        expect(section(container, "Store pickup")).toBe("Loja Norte");
+        expect(section(container, "Delivery")).toBe(undefined);
     });
 
     test("test_render_details", async () => {
@@ -221,13 +338,16 @@ describe("OrderShowTest", () => {
             mockOrder({
                 status: "waiting_payment",
                 paid: false,
+                date: null,
+                quantity: 1,
                 discount: 5,
                 shipping_cost: 0,
                 notes: "Leave it at the door",
                 gift_wrap: true,
                 gift_slip: true,
                 account: 1,
-                payment_data: {},
+                inventory_decremented: false,
+                payment_data: { type: "multibanco" },
                 meta: {},
                 tracking_number: "AB123PT",
                 tracking_url: "https://ctt.pt/track?code=AB123PT",
@@ -248,41 +368,88 @@ describe("OrderShowTest", () => {
         expect(
             screen.getByRole("heading", { name: "Waiting payment" })
         ).toBeTruthy();
-        expect(screen.getByText("CTT · AB123PT")).toBeTruthy();
         expect(screen.getByText("No lines in this order")).toBeTruthy();
-        expect(screen.getByText("Not paid")).toBeTruthy();
-        expect(field(container, "Discount")).toBe("-5.00");
-        expect(field(container, "Shipping")).toBe("Free");
-        expect(field(container, "Customer")).toBe("Leave it at the door");
-        expect(field(container, "Gift")).toBe("Gift wrapGift slip");
-        expect(field(container, "Account")).toBe("Guest");
-        expect(field(container, "Billing address")).toBe("RuiLisboa");
-        expect(field(container, "Omni")).toBe("-");
-        const tracking = screen.getByRole("link", { name: "AB123PT" });
-        expect(tracking.getAttribute("href")).toBe(
+        expect(
+            container.querySelector(".order-show-main .panel-description")
+                ?.textContent
+        ).toBe("CTT · AB123PT");
+        expect(summary(container)).toEqual([
+            ["Subtotal · 1 item", "30.00"],
+            ["Discount", "-5.00"],
+            ["Shipping", "Free"],
+            ["Taxes", "6.17"],
+            ["Total", "33.00"],
+            ["Expected · Multibanco", "33.00"]
+        ]);
+        expect(screen.getByText("Leave it at the door").className).toBe(
+            "order-show-note"
+        );
+        expect(container.querySelector(".order-show-tags")?.textContent).toBe(
+            "Gift wrapGift slip"
+        );
+        expect(section(container, "Contact")).toBe(
+            "Ana Silvaana@example.comGuest"
+        );
+        expect(section(container, "Billing address")).toBe("RuiLisboa");
+        expect(section(container, "Omni")).toBe("Waiting payment");
+        expect(section(container, "Delivery")).toBe("CTTAB123PT");
+        expect(section(container, "Inventory")).toBe("Not decremented yet");
+
+        // the tracking number links to its page, in a page of its own
+        const tracking = screen.getAllByRole("link", { name: "AB123PT" });
+        expect(tracking.length).toBe(2);
+        expect(tracking[0].getAttribute("href")).toBe(
             "https://ctt.pt/track?code=AB123PT"
         );
-        expect(tracking.getAttribute("target")).toBe("_blank");
-        expect(tracking.getAttribute("rel")).toBe("noopener noreferrer");
+        expect(tracking[0].getAttribute("target")).toBe("_blank");
+        expect(tracking[0].getAttribute("rel")).toBe("noopener noreferrer");
     });
 
     test("test_render_omni", async () => {
-        // a paid order that is not in Omni is shown as so, and its
-        // payment without a method when the engine names none
-        api.getOrder = vi
-            .fn()
-            .mockResolvedValue(
-                mockOrder({ status: "paid", payment_data: {}, meta: {} })
-            );
+        // a paid order that is not in Omni is shown as so, its payment
+        // without a method when the engine names none
+        api.getOrder = vi.fn().mockResolvedValue(
+            mockOrder({
+                status: "paid",
+                date: null,
+                payment_data: {},
+                meta: {},
+                shipping_address: null,
+                billing_address: null,
+                email: null
+            })
+        );
         const { container } = await renderShow();
-        expect(field(container, "Omni")).toBe("Not imported");
+        expect(section(container, "Omni")).toBe("Not imported");
         expect(
-            container.querySelector(".order-show-main .panel-actions")
-                ?.textContent
-        ).toBe("Paid");
+            Array.from(container.querySelectorAll(".panel-description")).map(
+                (description) => description.textContent
+            )
+        ).toContain("Paid");
+        expect(summary(container)[4]).toEqual(["Paid by customer", "33.00"]);
         expect(
             screen.getByRole("heading", { name: "Unfulfilled" })
         ).toBeTruthy();
+        expect(section(container, "Contact")).toBe("-Account ana");
+        expect(section(container, "Shipping address")).toBe("-");
+        expect(section(container, "Billing address")).toBe("-");
+    });
+
+    test("test_render_neighbours", async () => {
+        // an order with no previous (or next) order doesn't link to it,
+        // as when it can't be found out (e.g. as the request failed)
+        api.countOrders = vi
+            .fn()
+            .mockResolvedValueOnce(0)
+            .mockRejectedValueOnce(new Error("Forbidden"));
+        const { container } = await renderShow();
+        expect(screen.queryByRole("link", { name: "Previous order" })).toBe(
+            null
+        );
+        expect(screen.queryByRole("link", { name: "Next order" })).toBe(null);
+        expect(
+            container.querySelectorAll(".order-show-step-disabled").length
+        ).toBe(2);
     });
 
     test("test_render_tracking_unsafe", async () => {
@@ -295,7 +462,7 @@ describe("OrderShowTest", () => {
             })
         );
         const { container } = await renderShow();
-        expect(field(container, "Tracking")).toBe("AB123PT");
+        expect(section(container, "Delivery")).toBe("CTTAB123PT");
         expect(screen.queryByRole("link", { name: "AB123PT" })).toBe(null);
         expect(container.querySelector("a[href^='javascript']")).toBe(null);
     });
@@ -341,9 +508,7 @@ describe("OrderShowTest", () => {
     test("test_back", async () => {
         await renderShow();
         await act(async () => {
-            fireEvent.click(
-                screen.getByRole("button", { name: "Back to Orders" })
-            );
+            fireEvent.click(screen.getByRole("link", { name: "Orders" }));
         });
         expect(location).toBe("/orders");
     });

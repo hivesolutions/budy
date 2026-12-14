@@ -1,13 +1,33 @@
-import React from "react";
+import React, { FC } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import {
+    act,
+    cleanup,
+    fireEvent,
+    render,
+    screen
+} from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
 import { BudyAPI, Order } from "../../../../api/budy";
 import { APIContext } from "../../../../contexts";
-import { Home, RECENT_SIZE } from "../../../../components/templates/home/home";
+import {
+    FIGURES_LIMIT,
+    Home,
+    LOW_STOCK_SIZE,
+    RECENT_SIZE
+} from "../../../../components/templates/home/home";
 
 const NOW = new Date(2026, 9, 15, 14, 33, 12).getTime() / 1000;
+
+const DAY = 86400;
+
+let pathname = "";
+
+const MockLocation: FC = () => {
+    pathname = useLocation().pathname;
+    return null;
+};
 
 describe("HomeTest", () => {
     let api: BudyAPI;
@@ -17,6 +37,9 @@ describe("HomeTest", () => {
             <APIContext.Provider value={api}>
                 <MemoryRouter>
                     <Home />
+                    <Routes>
+                        <Route path="*" element={<MockLocation />} />
+                    </Routes>
                 </MemoryRouter>
             </APIContext.Provider>
         );
@@ -31,29 +54,80 @@ describe("HomeTest", () => {
             queue.querySelector("a")?.getAttribute("href")
         ]);
 
+    const stats = (container: HTMLElement) =>
+        Array.from(container.querySelectorAll(".home-stats .stat-card")).map(
+            (card) => card.textContent
+        );
+
+    const paid = (values: Partial<Order>): Order =>
+        ({
+            status: "paid",
+            paid: true,
+            created: NOW - 3600,
+            currency: "EUR",
+            quantity: 1,
+            total: 10,
+            ...values
+        }) as Order;
+
     beforeEach(() => {
         vi.useFakeTimers({ toFake: ["Date"] });
         vi.setSystemTime(NOW * 1000);
+        pathname = "";
         api = {
             countOrders: vi
                 .fn()
                 .mockImplementation(async (options) =>
                     options.filters.includes("status:equals:paid") ? 4 : 0
                 ),
-            listOrders: vi.fn().mockResolvedValue([
+            listOrders: vi.fn().mockImplementation(async (options) =>
+                options.filters
+                    ? [
+                          paid({
+                              id: 3,
+                              date: NOW - 60,
+                              total: 30,
+                              quantity: 2
+                          }),
+                          paid({ id: 4, date: NOW - 7200, total: 20 }),
+                          paid({ id: 1, date: NOW - DAY - 60, total: 40 })
+                      ]
+                    : [
+                          {
+                              id: 2,
+                              reference: "BD-000002",
+                              status: "paid",
+                              paid: true,
+                              created: NOW - 60,
+                              total: 10,
+                              store: 1,
+                              shipping_address: 5
+                          } as Order
+                      ]
+            ),
+            listProducts: vi.fn().mockResolvedValue([
+                {
+                    id: 1,
+                    short_description: "Anel fino coracao",
+                    sku: "0204ANE2472",
+                    quantity_hand: 0
+                },
                 {
                     id: 2,
-                    reference: "BD-000002",
-                    status: "paid",
-                    paid: true,
-                    created: NOW - 60,
-                    total: 10,
-                    store: 1
-                } as Order
+                    short_description: "Argolas finas prata",
+                    product_id: "0204BRI4410",
+                    thumbnail_url: "https://budy.example.com/argolas.png",
+                    quantity_hand: 1
+                }
             ]),
             listStores: vi
                 .fn()
-                .mockResolvedValue([{ id: 1, name: "Loja Norte" }])
+                .mockResolvedValue([{ id: 1, name: "Loja Norte" }]),
+            listAddresses: vi
+                .fn()
+                .mockResolvedValue([
+                    { id: 5, first_name: "Ana", last_name: "Silva" }
+                ])
         } as unknown as BudyAPI;
     });
 
@@ -65,16 +139,7 @@ describe("HomeTest", () => {
     test("test_render", async () => {
         const { container } = await renderHome();
         expect(screen.getByRole("heading", { name: "Home" })).toBeTruthy();
-        expect(
-            screen.getByText(
-                new Date(NOW * 1000).toLocaleDateString(undefined, {
-                    weekday: "long",
-                    day: "numeric",
-                    month: "long",
-                    year: "numeric"
-                })
-            )
-        ).toBeTruthy();
+        expect(screen.getByText("Thursday, 15 October 2026")).toBeTruthy();
 
         // each queue counts the orders of a tab of the orders list
         // and links to it, the ones with orders being highlighted
@@ -89,16 +154,20 @@ describe("HomeTest", () => {
             container.querySelectorAll(".home-queue-count-active").length
         ).toBe(1);
         expect(
-            screen.getByRole("link", { name: "View paid orders to invoice" })
-        ).toBeTruthy();
+            screen
+                .getByRole("link", { name: "View paid orders to invoice" })
+                .getAttribute("class")
+        ).toBe("link button button-secondary button-sm home-queue-link");
 
         // the most recent orders are listed with the columns of the
-        // orders list, the stores being named
+        // orders list, the stores and the customers being named
         expect(api.listOrders).toHaveBeenCalledWith({ limit: RECENT_SIZE });
-        const rows = container.querySelectorAll("tbody tr");
+        const rows = container.querySelectorAll(".home > .card tbody tr");
         expect(rows.length).toBe(1);
         expect(rows[0].textContent).toContain("BD-000002");
         expect(rows[0].textContent).toContain("Loja Norte");
+        expect(rows[0].textContent).toContain("Ana Silva");
+        expect(api.listAddresses).toHaveBeenCalledWith([5]);
         expect(
             screen
                 .getByRole("link", { name: "All orders" })
@@ -106,12 +175,79 @@ describe("HomeTest", () => {
         ).toBe("/orders");
     });
 
+    test("test_render_figures", async () => {
+        // the figures are the ones of the orders paid in the last day,
+        // compared with the ones of the day before
+        const { container } = await renderHome();
+        expect(api.listOrders).toHaveBeenCalledWith({
+            filters: [
+                "paid:equals:true",
+                `date:gt:${Math.floor(NOW - 2 * DAY)}`
+            ],
+            limit: FIGURES_LIMIT
+        });
+        const euros = (value: number) =>
+            new Intl.NumberFormat(undefined, {
+                style: "currency",
+                currency: "EUR"
+            }).format(value);
+        expect(stats(container)).toEqual([
+            `Sales, last 24 h${euros(50)}▲ 25.0%vs the day before`,
+            "Orders, last 24 h2▲ 100.0%vs the day before",
+            `Average order, last 24 h${euros(25)}▼ 37.5%vs the day before`,
+            "Units sold, last 24 h3▲ 200.0%vs the day before"
+        ]);
+        expect(container.querySelector(".home-change-up")).toBeTruthy();
+        expect(container.querySelector(".home-change-down")).toBeTruthy();
+    });
+
+    test("test_render_figures_first", async () => {
+        // the figures of a first day of sales are not compared, as
+        // there's nothing to compare them with
+        api.listOrders = vi
+            .fn()
+            .mockImplementation(async (options) =>
+                options.filters ? [paid({ id: 3, date: NOW - 60 })] : []
+            );
+        const { container } = await renderHome();
+        expect(stats(container)[1]).toBe(
+            "Orders, last 24 h1–vs the day before"
+        );
+    });
+
+    test("test_render_low_stock", async () => {
+        const { container } = await renderHome();
+        expect(api.listProducts).toHaveBeenCalledWith({
+            filters: ["quantity_hand:lte:2"],
+            sort: "quantity_hand:ascending",
+            limit: LOW_STOCK_SIZE
+        });
+        const products = Array.from(
+            container.querySelectorAll(".home-columns tbody tr")
+        );
+        expect(products.map((product) => product.textContent)).toEqual([
+            "Anel fino coracao0204ANE2472Out",
+            "Argolas finas prata0204BRI44101"
+        ]);
+
+        // the products with a thumbnail show it, the other ones a
+        // placeholder, and the ones out of stock are flagged as so
+        expect(products[0].querySelector("img")).toBe(null);
+        expect(products[1].querySelector("img")?.getAttribute("src")).toBe(
+            "https://budy.example.com/argolas.png"
+        );
+        expect(products[0].querySelector(".status-error")?.textContent).toBe(
+            "Out"
+        );
+    });
+
     test("test_render_errors", async () => {
-        // the counts that can't be retrieved are not shown as zero, and
-        // the orders that can't be listed are shown as none
+        // the counts and the figures that can't be retrieved are not
+        // shown as zero, and the lists that can't be retrieved are empty
         api.countOrders = vi.fn().mockRejectedValue(new Error("Forbidden"));
         api.listOrders = vi.fn().mockRejectedValue(new Error("Forbidden"));
         api.listStores = vi.fn().mockRejectedValue(new Error("Forbidden"));
+        api.listProducts = vi.fn().mockRejectedValue(new Error("Forbidden"));
         const { container } = await renderHome();
         expect(queues(container).map((queue) => queue[0])).toEqual([
             "-",
@@ -120,11 +256,20 @@ describe("HomeTest", () => {
             "-",
             "-"
         ]);
+        expect(stats(container)).toEqual([
+            "Sales, last 24 h-",
+            "Orders, last 24 h-",
+            "Average order, last 24 h-",
+            "Units sold, last 24 h-"
+        ]);
         expect(screen.getByText("No orders yet")).toBeTruthy();
+        expect(screen.getByText("Nothing low on stock")).toBeTruthy();
+        expect(api.listAddresses).toHaveBeenCalledWith([]);
     });
 
     test("test_render_loading", () => {
         api.listOrders = vi.fn().mockReturnValue(new Promise(() => {}));
+        api.listProducts = vi.fn().mockReturnValue(new Promise(() => {}));
         const { container } = render(
             <APIContext.Provider value={api}>
                 <MemoryRouter>
@@ -132,6 +277,18 @@ describe("HomeTest", () => {
                 </MemoryRouter>
             </APIContext.Provider>
         );
-        expect(container.querySelector(".data-table-loading")).toBeTruthy();
+        expect(container.querySelectorAll(".data-table-loading").length).toBe(
+            2
+        );
+    });
+
+    test("test_row_click", async () => {
+        const { container } = await renderHome();
+        await act(async () => {
+            fireEvent.click(
+                container.querySelector(".home > .card tbody tr td + td")!
+            );
+        });
+        expect(pathname).toBe("/orders/2");
     });
 });

@@ -1,5 +1,5 @@
 import React, { FC, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
     chevronBackOutline,
     chevronForwardOutline,
@@ -9,23 +9,27 @@ import {
 } from "ionicons/icons";
 
 import { useAPI } from "../../../hooks";
-import { Order, Store } from "../../../api/budy";
+import { Address, Order, Store } from "../../../api/budy";
 import { Icon, Link, Status, TextInput } from "../../atoms";
 import { ContentHeader, DataTable, FilterTabs } from "../../molecules";
 import {
     ORDER_TABS,
     OrderTab,
     findOrderTab,
+    formatCount,
+    formatDate,
     formatMoney,
     formatQuantity,
     formatRelativeTime,
-    formatTime,
     formatTimestamp,
+    orderAddressIds,
+    orderCustomer,
     orderFulfilment,
     orderOmniTime,
     orderPayment,
     orderPaymentMethod,
-    orderStore
+    orderStore,
+    searchField
 } from "../../../utils";
 
 import "./orders-list.css";
@@ -54,10 +58,29 @@ export const parsePage = (value: string | null): number => {
 };
 
 /**
- * Builds the columns of a table of orders, the stores (by their
- * identifier) naming the store of the pickup orders.
+ * Loads the addresses of the provided orders at once, by their
+ * identifier, so that their customers are named, none when they
+ * can't be loaded (e.g. as the request failed).
  */
-export const orderColumns = (stores: Map<number, Store>) => [
+export const loadAddresses = async (
+    api: { listAddresses: (ids: number[]) => Promise<Address[]> },
+    orders: Order[]
+): Promise<Map<number, Address>> => {
+    const addresses = await api
+        .listAddresses(orderAddressIds(orders))
+        .catch(() => [] as Address[]);
+    return new Map(addresses.map((address) => [address.id, address]));
+};
+
+/**
+ * Builds the columns of a table of orders, the stores and the
+ * addresses (by their identifier) naming the store of the pickup
+ * orders and the customers of the orders.
+ */
+export const orderColumns = (
+    stores: Map<number, Store>,
+    addresses: Map<number, Address> = new Map()
+) => [
     {
         key: "reference",
         header: "Order",
@@ -72,7 +95,7 @@ export const orderColumns = (stores: Map<number, Store>) => [
                     </span>
                 )}
                 {order.gift_wrap && (
-                    <span title="Gift wrap">
+                    <span title="Gift wrap" className="orders-list-gift">
                         <Icon icon={giftOutline} size="sm" />
                     </span>
                 )}
@@ -87,25 +110,34 @@ export const orderColumns = (stores: Map<number, Store>) => [
                 className="orders-list-time"
                 title={formatTimestamp(order.date ?? order.created)}
             >
-                {formatTime(order.date ?? order.created)}
+                {formatDate(order.date ?? order.created)}
             </span>
         )
     },
     {
         key: "customer",
         header: "Customer",
-        render: (order: Order) => (
-            <span className="orders-list-customer">{order.email || "-"}</span>
-        )
+        render: (order: Order) => {
+            const name = orderCustomer(order, addresses);
+            return (
+                <span className="orders-list-stack">
+                    <span className="orders-list-customer">
+                        {name || order.email || "-"}
+                    </span>
+                    {name && order.email && (
+                        <span className="orders-list-detail">
+                            {order.email}
+                        </span>
+                    )}
+                </span>
+            );
+        }
     },
     {
         key: "total",
         header: "Total",
-        render: (order: Order) => (
-            <span className="orders-list-number">
-                {formatMoney(order.total, order.currency)}
-            </span>
-        )
+        align: "right" as const,
+        render: (order: Order) => formatMoney(order.total, order.currency)
     },
     {
         key: "payment",
@@ -129,7 +161,7 @@ export const orderColumns = (stores: Map<number, Store>) => [
         render: (order: Order) => {
             const fulfilment = orderFulfilment(order);
             if (!fulfilment) {
-                return <span className="orders-list-empty">-</span>;
+                return <span className="orders-list-empty">–</span>;
             }
             const [label, variant] = fulfilment;
             return <Status variant={variant}>{label}</Status>;
@@ -138,11 +170,8 @@ export const orderColumns = (stores: Map<number, Store>) => [
     {
         key: "quantity",
         header: "Items",
-        render: (order: Order) => (
-            <span className="orders-list-number">
-                {formatQuantity(order.quantity)}
-            </span>
-        )
+        align: "right" as const,
+        render: (order: Order) => formatQuantity(order.quantity)
     },
     {
         key: "delivery",
@@ -166,7 +195,7 @@ export const orderColumns = (stores: Map<number, Store>) => [
         header: "Omni",
         render: (order: Order) => {
             if (!order.paid) {
-                return <span className="orders-list-empty">-</span>;
+                return <span className="orders-list-empty">–</span>;
             }
             const time = orderOmniTime(order);
             if (time === null) {
@@ -189,8 +218,10 @@ export const orderColumns = (stores: Map<number, Store>) => [
 
 export const OrdersList: FC = () => {
     const api = useAPI();
+    const navigate = useNavigate();
     const [params, setParams] = useSearchParams();
     const [orders, setOrders] = useState<Order[]>([]);
+    const [addresses, setAddresses] = useState<Map<number, Address>>(new Map());
     const [total, setTotal] = useState<number | null>(null);
     const [counts, setCounts] = useState<Map<OrderTab, number>>(new Map());
     const [stores, setStores] = useState<Map<number, Store>>(new Map());
@@ -243,7 +274,11 @@ export const OrdersList: FC = () => {
         const current = ++fetch.current;
         setLoading(true);
         const fetchOrders = async () => {
-            const options = { filters: tab.filters, query: query };
+            const options = {
+                filters: tab.filters,
+                query: query,
+                field: searchField(query)
+            };
             const [ordersData, totalData] = await Promise.all([
                 api
                     .listOrders({
@@ -254,8 +289,10 @@ export const OrdersList: FC = () => {
                     .catch(() => []),
                 api.countOrders(options).catch(() => null)
             ]);
+            const addressesData = await loadAddresses(api, ordersData);
             if (fetch.current !== current) return;
             setOrders(ordersData);
+            setAddresses(addressesData);
             setTotal(totalData);
             setLoading(false);
         };
@@ -270,7 +307,10 @@ export const OrdersList: FC = () => {
         return () => clearTimeout(timeout);
     }, [api, tab, query, page]);
 
-    const columns = useMemo(() => orderColumns(stores), [stores]);
+    const columns = useMemo(
+        () => orderColumns(stores, addresses),
+        [stores, addresses]
+    );
     const pages =
         total === null ? page : Math.max(Math.ceil(total / PAGE_SIZE), 1);
     const from = orders.length ? (page - 1) * PAGE_SIZE + 1 : 0;
@@ -282,7 +322,7 @@ export const OrdersList: FC = () => {
                 title="Orders"
                 description={
                     counts.has("all")
-                        ? `${counts.get("all")} orders, newest first`
+                        ? `${formatCount(counts.get("all") as number)} orders, newest first`
                         : "Orders of the store, newest first"
                 }
             />
@@ -297,7 +337,11 @@ export const OrdersList: FC = () => {
                             tabs={ORDER_TABS.map((tab) => ({
                                 value: tab.value,
                                 label: tab.label,
-                                count: counts.get(tab.value)
+                                count: counts.has(tab.value)
+                                    ? formatCount(
+                                          counts.get(tab.value) as number
+                                      )
+                                    : undefined
                             }))}
                         />
                         <span className="orders-list-search">
@@ -305,7 +349,7 @@ export const OrdersList: FC = () => {
                             <TextInput
                                 type="search"
                                 aria-label="Filter orders"
-                                placeholder="Filter by reference"
+                                placeholder="Order, email or tracking"
                                 value={query}
                                 onChange={(e) =>
                                     setFilters(tab.value, e.target.value)
@@ -319,11 +363,14 @@ export const OrdersList: FC = () => {
                 data={orders}
                 loading={loading}
                 emptyMessage="Nothing matches these filters"
+                onRowClick={(order) => navigate(`/orders/${order.id}`)}
                 footer={
                     <span className="orders-list-footer">
                         <span>
-                            {orders.length ? `${from}-${to}` : "0"}
-                            {total !== null && ` of ${total}`}
+                            {orders.length
+                                ? `${formatCount(from)}–${formatCount(to)}`
+                                : "0"}
+                            {total !== null && ` of ${formatCount(total)}`}
                         </span>
                         <span className="orders-list-pages">
                             <button
@@ -338,7 +385,7 @@ export const OrdersList: FC = () => {
                                 <Icon icon={chevronBackOutline} size="sm" />
                             </button>
                             <span>
-                                {page} / {pages}
+                                {formatCount(page)} / {formatCount(pages)}
                             </span>
                             <button
                                 type="button"

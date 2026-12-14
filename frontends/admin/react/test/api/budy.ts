@@ -129,6 +129,23 @@ describe("BudyAPITest", () => {
         expect(params.get("sort")).toBe("date:descending");
     });
 
+    test("test_list_orders_field", async () => {
+        // the field searched by the query is sent with it, and only
+        // with it, as without a query there's nothing to search
+        fetch.mockImplementation(
+            async () => new Response("[]", { status: 200 })
+        );
+        await api.listOrders({ query: "ana@example.com", field: "email" });
+        let params = new URL(fetch.mock.calls[0][0]).searchParams;
+        expect(params.get("find_s")).toBe("ana@example.com");
+        expect(params.get("find_n")).toBe("email");
+
+        await api.listOrders({ field: "email" });
+        params = new URL(fetch.mock.calls[1][0]).searchParams;
+        expect(params.get("find_s")).toBe(null);
+        expect(params.get("find_n")).toBe(null);
+    });
+
     test("test_list_orders_error", async () => {
         fetch.mockResolvedValue(new Response("Proxy error", { status: 502 }));
         await expect(api.listOrders()).rejects.toThrow(/^Proxy error$/);
@@ -231,6 +248,56 @@ describe("BudyAPITest", () => {
         );
         await expect(api.getOrder("")).rejects.toThrow(/^Order not found$/);
         expect(fetch).not.toHaveBeenCalled();
+    });
+
+    test("test_list_addresses", async () => {
+        const addresses = [{ id: 1, first_name: "Ana" }];
+        fetch.mockResolvedValue(
+            new Response(JSON.stringify(addresses), { status: 200 })
+        );
+        expect(await api.listAddresses([1, 7])).toEqual(addresses);
+        const [url, options] = fetch.mock.calls[0];
+        const address = new URL(url);
+        expect(address.pathname).toBe("/api/admin/models/address");
+        expect(address.searchParams.getAll("find_d")).toEqual(["id:in:1;7"]);
+        expect(address.searchParams.get("limit")).toBe("2");
+        expect(options.headers["X-Session-Id"]).toBe("sid");
+    });
+
+    test("test_list_addresses_empty", async () => {
+        // no addresses are requested for no identifiers, as the filter
+        // would then be an empty one (matching every address)
+        expect(await api.listAddresses([])).toEqual([]);
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    test("test_list_products", async () => {
+        const products = [{ id: 1, short_description: "Ring" }];
+        fetch.mockImplementation(
+            async () => new Response(JSON.stringify(products), { status: 200 })
+        );
+        expect(
+            await api.listProducts({
+                filters: ["quantity_hand:lte:2"],
+                sort: "quantity_hand:ascending",
+                limit: 6
+            })
+        ).toEqual(products);
+        const [url] = fetch.mock.calls[0];
+        const address = new URL(url);
+        expect(address.pathname).toBe("/api/admin/models/product");
+        expect(address.searchParams.getAll("find_d")).toEqual([
+            "quantity_hand:lte:2"
+        ]);
+        expect(address.searchParams.get("sort")).toBe(
+            "quantity_hand:ascending"
+        );
+        expect(address.searchParams.get("limit")).toBe("6");
+
+        await api.listProducts();
+        expect(new URL(fetch.mock.calls[1][0]).searchParams.get("sort")).toBe(
+            "id:descending"
+        );
     });
 
     test("test_list_stores", async () => {

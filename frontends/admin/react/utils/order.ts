@@ -1,4 +1,4 @@
-import { Order, Store } from "../api/budy";
+import { Address, Order, Store } from "../api/budy";
 
 export type Variant = "default" | "success" | "error" | "warning" | "info";
 
@@ -84,6 +84,26 @@ export const ORDER_STATUS = new Map<string, [string, Variant]>([
 ]);
 
 /**
+ * The labels of the payment methods, by the type of the payment
+ * of budy (as named by its payment engines).
+ */
+export const PAYMENT_METHODS = new Map([
+    ["visa", "Card"],
+    ["mastercard", "Card"],
+    ["american_express", "Card"],
+    ["stripe_sca", "Card"],
+    ["multibanco", "Multibanco"],
+    ["mbway", "MB WAY"],
+    ["paypal", "PayPal"]
+]);
+
+/**
+ * The pattern of the tracking numbers of CTT (e.g. "RR123456789PT"),
+ * searched in their own field instead of the reference.
+ */
+const TRACKING_PATTERN = /^[a-z]{2}\d{9}[a-z]{2}$/i;
+
+/**
  * Finds the tab with the provided value, the first one (all the
  * orders) when there's none (e.g. an unknown value in the address).
  */
@@ -146,13 +166,84 @@ export const orderOmniTime = (order: Order): number | null => {
 };
 
 /**
- * Retrieves the payment method of an order, as named by its payment
- * engine (e.g. "visa" or "mb"), null when it has none.
+ * Retrieves the payment method of an order (e.g. "Card" or "MB WAY"),
+ * as named by its payment engine when it's not a known one, null
+ * when it has none.
  */
 export const orderPaymentMethod = (order: Order): string | null => {
     const data = order.payment_data as Record<string, unknown> | undefined;
     const type = data?.type;
-    return typeof type === "string" && type ? type : null;
+    if (typeof type !== "string" || !type) return null;
+    return PAYMENT_METHODS.get(type) ?? type;
+};
+
+/**
+ * Formats the name of a person (of an address or of an account), its
+ * first and last names, null when it has neither.
+ */
+export const formatName = (
+    person?: { first_name?: string | null; last_name?: string | null } | null
+): string | null => {
+    if (!person) return null;
+    const name = [person.first_name, person.last_name]
+        .filter(Boolean)
+        .join(" ")
+        .trim();
+    return name || null;
+};
+
+/**
+ * Retrieves the name of the customer of an order, the one of its
+ * shipping (or billing) address, loaded in the order or among the
+ * provided addresses (by their identifier), or of its account, null
+ * when none of them has a name (e.g. a guest order with no address).
+ */
+export const orderCustomer = (
+    order: Order,
+    addresses?: Map<number, Address>
+): string | null => {
+    for (const reference of [order.shipping_address, order.billing_address]) {
+        const address =
+            reference && typeof reference === "object"
+                ? reference
+                : typeof reference === "number"
+                  ? addresses?.get(reference)
+                  : undefined;
+        const name = formatName(address);
+        if (name) return name;
+    }
+    if (order.account && typeof order.account === "object") {
+        return formatName(order.account);
+    }
+    return null;
+};
+
+/**
+ * Retrieves the identifiers of the (not loaded) addresses of the
+ * provided orders, each one once, so that they're loaded at once.
+ */
+export const orderAddressIds = (orders: Order[]): number[] =>
+    Array.from(
+        new Set(
+            orders.flatMap((order) =>
+                [order.shipping_address, order.billing_address].filter(
+                    (reference): reference is number =>
+                        typeof reference === "number"
+                )
+            )
+        )
+    );
+
+/**
+ * Retrieves the field of the orders searched by the provided query,
+ * the email for an email, the tracking number for a tracking number
+ * of CTT and the reference (the default one) otherwise.
+ */
+export const searchField = (query: string): string | undefined => {
+    const value = query.trim();
+    if (value.includes("@")) return "email";
+    if (TRACKING_PATTERN.test(value)) return "tracking_number";
+    return undefined;
 };
 
 /**
@@ -209,6 +300,65 @@ export const formatMoney = (
     }
     return amount.toFixed(2);
 };
+
+export interface OrderFigures {
+    sales: number;
+    orders: number;
+    average: number;
+    units: number;
+}
+
+/**
+ * Sums the figures of the provided (paid) orders that were paid in
+ * the period of the provided length (in seconds) ending at the
+ * provided moment: their sales, their number, the average of their
+ * totals and the units they sold.
+ */
+export const orderFigures = (
+    orders: Order[],
+    end: number,
+    length: number
+): OrderFigures => {
+    const period = orders.filter(
+        (order) =>
+            order.date !== undefined &&
+            order.date !== null &&
+            order.date > end - length &&
+            order.date <= end
+    );
+    const sales = period.reduce((total, order) => total + order.total, 0);
+    return {
+        sales: sales,
+        orders: period.length,
+        average: period.length ? sales / period.length : 0,
+        units: period.reduce((total, order) => total + (order.quantity ?? 0), 0)
+    };
+};
+
+/**
+ * Formats the change of a figure from its previous value (e.g.
+ * "▲ 12.5%"), with its direction, null when it can't be compared
+ * (as there was no previous value).
+ */
+export const formatChange = (
+    current: number,
+    previous: number
+): [string, "up" | "down" | "flat"] | null => {
+    if (!previous) return null;
+    const change = ((current - previous) / previous) * 100;
+    if (Math.abs(change) < 0.05) return ["0.0%", "flat"];
+    return [
+        `${change > 0 ? "▲" : "▼"} ${Math.abs(change).toFixed(1)}%`,
+        change > 0 ? "up" : "down"
+    ];
+};
+
+/**
+ * Formats a count with the separator of the thousands
+ * (e.g. "3,031").
+ */
+export const formatCount = (count: number): string =>
+    count.toLocaleString("en-GB");
 
 /**
  * Formats a quantity, without decimals when it's a whole

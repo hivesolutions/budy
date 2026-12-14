@@ -41,7 +41,11 @@ export interface Product {
     short_description?: string | null;
     product_id?: string | null;
     sku?: string | null;
+    category_s?: string | null;
     thumbnail_url?: string | null;
+    price?: number | null;
+    price_compare?: number | null;
+    quantity_hand?: number | null;
 }
 
 export interface OrderLine {
@@ -80,6 +84,7 @@ export interface Order {
     shipping_cost?: number;
     taxes?: number;
     total: number;
+    inventory_decremented?: boolean;
     gift_wrap?: boolean;
     gift_slip?: boolean;
     notes?: string | null;
@@ -98,6 +103,7 @@ export interface Order {
 export interface ListOptions {
     filters?: string[];
     query?: string;
+    field?: string;
     skip?: number;
     limit?: number;
     sort?: string;
@@ -178,6 +184,31 @@ export class BudyAPI {
         return orders[0];
     }
 
+    /**
+     * Retrieves the addresses with the provided identifiers, at once,
+     * so that the ones of a list of orders are loaded together.
+     */
+    async listAddresses(ids: number[]): Promise<Address[]> {
+        if (ids.length === 0) return [];
+        const response = await this._fetch(
+            `/api/admin/models/address?${this._query({
+                filters: [`id:in:${ids.join(";")}`],
+                limit: ids.length
+            })}`
+        );
+        return (await response.json()) as Address[];
+    }
+
+    async listProducts(options?: ListOptions): Promise<Product[]> {
+        const response = await this._fetch(
+            `/api/admin/models/product?${this._query({
+                sort: "id:descending",
+                ...options
+            })}`
+        );
+        return (await response.json()) as Product[];
+    }
+
     async listStores(): Promise<Store[]> {
         const response = await this._fetch(
             `/api/admin/models/store?${this._query({ sort: "name:ascending" })}`
@@ -193,8 +224,9 @@ export class BudyAPI {
     /**
      * Builds the query string of a list of the admin API, its
      * filters (e.g. "status:equals:paid") being all applied and
-     * the query searching the default field of the model (e.g.
-     * the reference of an order) without considering the case.
+     * the query searching the provided field, or the default one
+     * of the model (e.g. the reference of an order), without
+     * considering the case.
      */
     _query(options: ListOptions): string {
         const params = new URLSearchParams();
@@ -204,6 +236,7 @@ export class BudyAPI {
         if (options.query) {
             params.set("find_s", options.query);
             params.set("find_i", "1");
+            if (options.field) params.set("find_n", options.field);
         }
         if (options.skip) params.set("skip", String(options.skip));
         if (options.limit) params.set("limit", String(options.limit));

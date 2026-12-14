@@ -21,9 +21,12 @@ import {
 const NOW = new Date(2026, 9, 15, 14, 33, 12).getTime() / 1000;
 
 let search = "";
+let pathname = "";
 
 const MockLocation: FC = () => {
-    search = useLocation().search;
+    const location = useLocation();
+    search = location.search;
+    pathname = location.pathname;
     return null;
 };
 
@@ -85,6 +88,7 @@ describe("OrdersListTest", () => {
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
         vi.setSystemTime(NOW * 1000);
         search = "";
+        pathname = "";
         api = {
             listOrders: vi.fn().mockResolvedValue([
                 mockOrder({
@@ -93,7 +97,8 @@ describe("OrdersListTest", () => {
                     status: "sent",
                     store: 1,
                     quantity: 3,
-                    payment_data: { engine: "easypay", type: "mb" },
+                    shipping_address: 5,
+                    payment_data: { engine: "easypay_v2", type: "multibanco" },
                     meta: { omni_timestamp: NOW - 2 * 3600 }
                 }),
                 mockOrder({
@@ -114,7 +119,12 @@ describe("OrdersListTest", () => {
                 ),
             listStores: vi
                 .fn()
-                .mockResolvedValue([{ id: 1, name: "Loja Norte" }])
+                .mockResolvedValue([{ id: 1, name: "Loja Norte" }]),
+            listAddresses: vi
+                .fn()
+                .mockResolvedValue([
+                    { id: 5, first_name: "Ana", last_name: "Silva" }
+                ])
         } as unknown as BudyAPI;
     });
 
@@ -148,6 +158,7 @@ describe("OrdersListTest", () => {
         expect(api.listOrders).toHaveBeenCalledWith({
             filters: [],
             query: "",
+            field: undefined,
             skip: 0,
             limit: PAGE_SIZE
         });
@@ -167,12 +178,17 @@ describe("OrdersListTest", () => {
             "Omni"
         ]);
         const [first, second] = rows(container);
+
+        // the customers are named by their addresses, loaded at once,
+        // or by their email when they have no name
+        expect(api.listAddresses).toHaveBeenCalledTimes(1);
+        expect(api.listAddresses).toHaveBeenCalledWith([5]);
         expect(cells(first)).toEqual([
             "BD-000002",
-            new Date((NOW - 60) * 1000).toLocaleTimeString(),
-            "ana@example.com",
+            "15 Oct, 14:32",
+            "Ana Silvaana@example.com",
             "10.00",
-            "Paidmb",
+            "PaidMultibanco",
             "Ready for pickup",
             "3",
             "Store pickupLoja Norte",
@@ -180,22 +196,46 @@ describe("OrdersListTest", () => {
         ]);
         expect(cells(second)).toEqual([
             "BD-000001",
-            new Date((NOW - 60) * 1000).toLocaleTimeString(),
+            "15 Oct, 14:32",
             "rui@example.com",
             "10.00",
             "Waiting payment",
-            "-",
+            "–",
             "1",
             "CTTAB123PT",
-            "-"
+            "–"
         ]);
+
+        // the amounts are right aligned, as are their headers
+        expect(
+            Array.from(first.querySelectorAll("td"))
+                .filter((cell) => cell.className === "data-table-right")
+                .map((cell) => cell.getAttribute("data-label"))
+        ).toEqual(["Total", "Items"]);
         expect(
             screen.getByRole("link", { name: "BD-000002" }).getAttribute("href")
         ).toBe("/orders/2");
         expect(second.querySelector("[title='Has a note']")).toBeTruthy();
         expect(second.querySelector("[title='Gift wrap']")).toBeTruthy();
         expect(first.querySelector("[title='Has a note']")).toBe(null);
-        expect(footer(container)).toBe("1-2 of 21 / 1");
+        expect(footer(container)).toBe("1–2 of 21 / 1");
+    });
+
+    test("test_render_counts", async () => {
+        // the large counts are shown with the separator of the thousands
+        api.countOrders = vi.fn().mockResolvedValue(3031);
+        const { container } = await renderList();
+        expect(screen.getByText("3,031 orders, newest first")).toBeTruthy();
+        expect(screen.getByRole("button", { name: "All3,031" })).toBeTruthy();
+        expect(footer(container)).toBe("1–2 of 3,0311 / 122");
+    });
+
+    test("test_row_click", async () => {
+        const { container } = await renderList();
+        await act(async () => {
+            fireEvent.click(rows(container)[1].querySelector("td + td")!);
+        });
+        expect(pathname).toBe("/orders/1");
     });
 
     test("test_render_tabs", async () => {
@@ -232,13 +272,15 @@ describe("OrdersListTest", () => {
         // being shown as zero, as are the names of the stores
         api.countOrders = vi.fn().mockRejectedValue(new Error("Forbidden"));
         api.listStores = vi.fn().mockRejectedValue(new Error("Forbidden"));
+        api.listAddresses = vi.fn().mockRejectedValue(new Error("Forbidden"));
         const { container } = await renderList();
         expect(
             screen.getByText("Orders of the store, newest first")
         ).toBeTruthy();
         expect(container.querySelector(".filter-tabs-count")).toBe(null);
         expect(cells(rows(container)[0])[7]).toBe("Store pickupStore 1");
-        expect(footer(container)).toBe("1-21 / 1");
+        expect(cells(rows(container)[0])[2]).toBe("ana@example.com");
+        expect(footer(container)).toBe("1–21 / 1");
     });
 
     test("test_render_empty", async () => {
@@ -246,6 +288,7 @@ describe("OrdersListTest", () => {
         const { container } = await renderList();
         expect(screen.getByText("Nothing matches these filters")).toBeTruthy();
         expect(footer(container)).toBe("0 of 21 / 1");
+        expect(api.listAddresses).toHaveBeenCalledWith([]);
     });
 
     test("test_tab", async () => {
@@ -256,6 +299,7 @@ describe("OrdersListTest", () => {
         expect(api.listOrders).toHaveBeenLastCalledWith({
             filters: ["status:equals:invoiced", "store:is_null"],
             query: "",
+            field: undefined,
             skip: PAGE_SIZE,
             limit: PAGE_SIZE
         });
@@ -268,6 +312,7 @@ describe("OrdersListTest", () => {
         expect(api.listOrders).toHaveBeenLastCalledWith({
             filters: ["status:equals:waiting_payment"],
             query: "",
+            field: undefined,
             skip: 0,
             limit: PAGE_SIZE
         });
@@ -288,6 +333,7 @@ describe("OrdersListTest", () => {
         expect(api.listOrders).toHaveBeenLastCalledWith({
             filters: [],
             query: "",
+            field: undefined,
             skip: 0,
             limit: PAGE_SIZE
         });
@@ -310,19 +356,51 @@ describe("OrdersListTest", () => {
         expect(api.listOrders).toHaveBeenLastCalledWith({
             filters: ["status:equals:paid"],
             query: "BD-00001",
+            field: undefined,
             skip: 0,
             limit: PAGE_SIZE
         });
         expect(api.countOrders).toHaveBeenLastCalledWith({
             filters: ["status:equals:paid"],
-            query: "BD-00001"
+            query: "BD-00001",
+            field: undefined
         });
-        expect(footer(container)).toBe("1-2 of 11 / 1");
+        expect(footer(container)).toBe("1–2 of 11 / 1");
 
         // clearing the search lists the orders right away
         await filter("");
         expect(search).toBe("?tab=invoice");
         expect(api.listOrders).toHaveBeenCalledTimes(3);
+    });
+
+    test("test_filter_field", async () => {
+        // an email is searched in the emails of the orders, and a
+        // tracking number of CTT in their tracking numbers
+        await renderList();
+        await filter("ana@example.com");
+        await act(async () => {
+            vi.advanceTimersByTime(SEARCH_DELAY);
+        });
+        expect(api.listOrders).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                query: "ana@example.com",
+                field: "email"
+            })
+        );
+        expect(api.countOrders).toHaveBeenLastCalledWith(
+            expect.objectContaining({ field: "email" })
+        );
+
+        await filter("RR123456789PT");
+        await act(async () => {
+            vi.advanceTimersByTime(SEARCH_DELAY);
+        });
+        expect(api.listOrders).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                query: "RR123456789PT",
+                field: "tracking_number"
+            })
+        );
     });
 
     test("test_filter_stale", async () => {
@@ -354,7 +432,7 @@ describe("OrdersListTest", () => {
     test("test_pages", async () => {
         api.countOrders = vi.fn().mockResolvedValue(60);
         const { container } = await renderList();
-        expect(footer(container)).toBe("1-2 of 601 / 3");
+        expect(footer(container)).toBe("1–2 of 601 / 3");
         const previous = screen.getByRole("button", { name: "Previous page" });
         const next = screen.getByRole("button", { name: "Next page" });
         expect((previous as HTMLButtonElement).disabled).toBe(true);
@@ -367,10 +445,11 @@ describe("OrdersListTest", () => {
         expect(api.listOrders).toHaveBeenLastCalledWith({
             filters: [],
             query: "",
+            field: undefined,
             skip: PAGE_SIZE,
             limit: PAGE_SIZE
         });
-        expect(footer(container)).toBe("26-27 of 602 / 3");
+        expect(footer(container)).toBe("26–27 of 602 / 3");
 
         // the footer is shown again once the page is loaded, so its
         // buttons are found again
@@ -406,7 +485,7 @@ describe("OrdersListTest", () => {
                 )
             );
         const { container } = await renderList();
-        expect(footer(container)).toBe(`1-${PAGE_SIZE}1 / 1`);
+        expect(footer(container)).toBe(`1–${PAGE_SIZE}1 / 1`);
         const next = screen.getByRole("button", { name: "Next page" });
         expect((next as HTMLButtonElement).disabled).toBe(false);
         cleanup();
