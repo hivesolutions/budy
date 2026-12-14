@@ -14,7 +14,8 @@ import { APIContext } from "../../../../contexts";
 import {
     OrdersList,
     PAGE_SIZE,
-    SEARCH_DELAY
+    SEARCH_DELAY,
+    parsePage
 } from "../../../../components/templates/orders/orders-list";
 
 const NOW = new Date(2026, 9, 15, 14, 33, 12).getTime() / 1000;
@@ -120,6 +121,24 @@ describe("OrdersListTest", () => {
     afterEach(() => {
         cleanup();
         vi.useRealTimers();
+    });
+
+    test("test_parse_page", () => {
+        expect(parsePage("3")).toBe(3);
+        expect(parsePage("1")).toBe(1);
+        expect(parsePage(null)).toBe(1);
+        expect(parsePage("")).toBe(1);
+        expect(parsePage("0")).toBe(1);
+        expect(parsePage("-2")).toBe(1);
+        expect(parsePage("invalid")).toBe(1);
+
+        // a page whose orders would be skipped by an amount that is not
+        // a safe integer is not used, as the amount would be sent in the
+        // exponent notation (e.g. "2.5e+21"), refused by the API
+        expect(parsePage("99999999999999999999")).toBe(1);
+        expect(
+            parsePage(String(Math.floor(Number.MAX_SAFE_INTEGER / PAGE_SIZE)))
+        ).toBe(Math.floor(Number.MAX_SAFE_INTEGER / PAGE_SIZE));
     });
 
     test("test_render", async () => {
@@ -260,8 +279,9 @@ describe("OrdersListTest", () => {
     });
 
     test("test_tab_unknown", async () => {
-        // an unknown tab (e.g. of an old link) lists all the orders
-        await renderList("/orders?tab=unknown&page=invalid");
+        // an unknown tab (e.g. of an old link) lists all the orders,
+        // from the first page when the page is not a valid one
+        await renderList("/orders?tab=unknown&page=99999999999999999999");
         expect(screen.getByRole("button", { name: "All2" }).className).toBe(
             "filter-tabs-tab filter-tabs-tab-active"
         );

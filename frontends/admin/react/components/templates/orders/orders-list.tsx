@@ -42,6 +42,18 @@ export const PAGE_SIZE = 25;
 export const SEARCH_DELAY = 300;
 
 /**
+ * Parses the (one based) page of the address, the first one when
+ * it's not a valid page or when its orders would be skipped by an
+ * amount that is not a safe integer (e.g. a page of 21 digits),
+ * which is not sent as a number (but in the exponent notation).
+ */
+export const parsePage = (value: string | null): number => {
+    const page = parseInt(value || "1", 10);
+    if (!(page >= 1) || !Number.isSafeInteger(page * PAGE_SIZE)) return 1;
+    return page;
+};
+
+/**
  * Builds the columns of a table of orders, the stores (by their
  * identifier) naming the store of the pickup orders.
  */
@@ -188,7 +200,7 @@ export const OrdersList: FC = () => {
     // the page, so that they're kept on its refresh and can be linked
     const tab = findOrderTab(params.get("tab"));
     const query = params.get("query") || "";
-    const page = Math.max(parseInt(params.get("page") || "1", 10) || 1, 1);
+    const page = parsePage(params.get("page"));
     const setFilters = (tab: OrderTab, query: string, page = 1) =>
         setParams(
             {
