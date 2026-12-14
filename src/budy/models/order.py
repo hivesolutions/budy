@@ -249,6 +249,14 @@ class Order(bundle.Bundle):
         ]
 
     @classmethod
+    def indexes(cls):
+        # indexes the time of the import into Omni (kept in the meta of
+        # the order, with no field of its own), so that the paid orders
+        # not imported into Omni are listed and counted without going
+        # through every order (eg: in the tabs of the admin)
+        return super(Order, cls).indexes() + [("meta.omni_timestamp", "hashed")]
+
+    @classmethod
     def list_names(cls):
         return ["reference", "total", "currency", "email", "created", "status"]
 

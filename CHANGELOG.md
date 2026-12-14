@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-*
+* Faster counts of the paid orders not yet in Omni, as shown in the new admin
 
 ### Fixed
 
