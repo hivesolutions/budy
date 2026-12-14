@@ -121,6 +121,21 @@ describe("OrderShowTest", () => {
         cleanup();
     });
 
+    test("test_format_address", () => {
+        expect(formatAddress(null)).toBe("-");
+        expect(formatAddress(undefined)).toBe("-");
+        expect(formatAddress(1)).toBe("-");
+        expect(formatAddress({ id: 1 })).toBe("-");
+        const { container } = render(
+            <>{formatAddress({ id: 1, city: "Porto", state: "Porto" })}</>
+        );
+        expect(
+            Array.from(container.querySelectorAll("span span")).map(
+                (line) => line.textContent
+            )
+        ).toEqual(["Porto", "Porto"]);
+    });
+
     test("test_render", async () => {
         const { container } = await renderShow();
         expect(api.getOrder).toHaveBeenCalledWith("12");
@@ -331,20 +346,5 @@ describe("OrderShowTest", () => {
             );
         });
         expect(location).toBe("/orders");
-    });
-
-    test("test_format_address", () => {
-        expect(formatAddress(null)).toBe("-");
-        expect(formatAddress(undefined)).toBe("-");
-        expect(formatAddress(1)).toBe("-");
-        expect(formatAddress({ id: 1 })).toBe("-");
-        const { container } = render(
-            <>{formatAddress({ id: 1, city: "Porto", state: "Porto" })}</>
-        );
-        expect(
-            Array.from(container.querySelectorAll("span span")).map(
-                (line) => line.textContent
-            )
-        ).toEqual(["Porto", "Porto"]);
     });
 });

@@ -90,6 +90,54 @@ class OrderAPITest(unittest.TestCase):
         self.assertEqual(response.code, 200)
         self.assertEqual(json.loads(response.data), dict(count=0))
 
+    def test_count_filters(self):
+        if not budy.Order._is_mongo():
+            self.skipTest("The operators of the filters need MongoDB")
+
+        store = budy.Store(name="store", currency_code="EUR")
+        store.save()
+
+        self._create_order(status="paid", paid=True)
+        self._create_order(status="invoiced", paid=True, store=store)
+        self._create_order(status="sent", paid=True, store=store)
+        self._create_order(status="canceled", paid=True)
+        self._create_order(status="paid", paid=True, meta=dict(omni_timestamp=1.0))
+
+        headers = self._login()
+
+        response = self.app.get(
+            "/api/orders/count",
+            query="find_d=status:in:invoiced%3Bsent&find_d=store:not_null",
+            headers=headers,
+        )
+
+        self.assertEqual(response.code, 200)
+        self.assertEqual(json.loads(response.data), dict(count=2))
+
+        response = self.app.get(
+            "/api/orders/count",
+            query="find_d=paid:equals:true&find_d=status:not_equals:canceled"
+            + "&find_d=meta.omni_timestamp:is_null",
+            headers=headers,
+        )
+
+        self.assertEqual(response.code, 200)
+        self.assertEqual(json.loads(response.data), dict(count=3))
+
+        response = self.app.get(
+            "/api/orders/count", query="find_s=bd-00000&find_i=1", headers=headers
+        )
+
+        self.assertEqual(response.code, 200)
+        self.assertEqual(json.loads(response.data), dict(count=5))
+
+        response = self.app.get(
+            "/api/orders/count", query="find_s=.%2A&find_i=1", headers=headers
+        )
+
+        self.assertEqual(response.code, 200)
+        self.assertEqual(json.loads(response.data), dict(count=0))
+
     def test_count_paging(self):
         self._create_order()
         self._create_order()
@@ -138,12 +186,16 @@ class OrderAPITest(unittest.TestCase):
         session_id = json.loads(response.data)["session_id"]
         return [("X_SESSION_ID", session_id)]
 
-    def _create_order(self, status=None, store=None):
+    def _create_order(self, status=None, paid=False, store=None, meta=None):
         order = budy.Order()
         order.save()
         if status:
             order.status = status
+        if paid:
+            order.paid = paid
         if store:
             order.store = store
+        if meta:
+            order.meta = meta
         order.save()
         return order

@@ -138,6 +138,62 @@ describe("BudyAPITest", () => {
         );
     });
 
+    test("test_count_orders", async () => {
+        // the orders are counted with the same filters and search of
+        // the lists, as a route of budy rather than of the admin API
+        fetch.mockResolvedValue(
+            new Response(JSON.stringify({ count: 6 }), { status: 200 })
+        );
+        expect(
+            await api.countOrders({
+                filters: ["status:in:invoiced;sent", "store:not_null"],
+                query: "BD-0001"
+            })
+        ).toBe(6);
+        const [url, options] = fetch.mock.calls[0];
+        const address = new URL(url);
+        expect(address.pathname).toBe("/api/orders/count");
+        expect(address.searchParams.getAll("find_d")).toEqual([
+            "status:in:invoiced;sent",
+            "store:not_null"
+        ]);
+        expect(address.searchParams.get("find_s")).toBe("BD-0001");
+        expect(address.searchParams.get("find_i")).toBe("1");
+        expect(address.searchParams.get("skip")).toBe(null);
+        expect(address.searchParams.get("limit")).toBe(null);
+        expect(options.headers["X-Session-Id"]).toBe("sid");
+
+        // the separator of the values of a filter is encoded, so that
+        // it's not taken as a separator of the parameters
+        expect(url).toContain("status%3Ain%3Ainvoiced%3Bsent");
+    });
+
+    test("test_count_orders_all", async () => {
+        fetch.mockResolvedValue(
+            new Response(JSON.stringify({ count: 36 }), { status: 200 })
+        );
+        expect(await api.countOrders()).toBe(36);
+        const [url] = fetch.mock.calls[0];
+        expect(url).toBe("https://budy.example.com/api/orders/count?");
+    });
+
+    test("test_count_orders_error", async () => {
+        fetch.mockResolvedValue(
+            new Response(
+                JSON.stringify({
+                    result: "error",
+                    name: "AppierException",
+                    message: "User not authenticated",
+                    code: 403
+                }),
+                { status: 403 }
+            )
+        );
+        await expect(api.countOrders()).rejects.toThrow(
+            /^User not authenticated$/
+        );
+    });
+
     test("test_get_order", async () => {
         // the order is found by its (numeric) identifier, with its
         // references loaded, from the list of the admin API
