@@ -1,3 +1,11 @@
+FROM node:24-alpine AS frontend
+
+ADD frontends/admin /frontends/admin
+
+WORKDIR /frontends/admin
+
+RUN npm install && npm run build
+
 FROM python:3.14-alpine
 
 LABEL version="1.0"
@@ -16,6 +24,8 @@ ENV PYTHONPATH=/src
 ADD requirements.txt /
 ADD extra.txt /
 ADD src /src
+
+COPY --from=frontend /src/budy/static/admin-ui /src/budy/static/admin-ui
 
 RUN pip3 install --no-cache-dir -r /requirements.txt && pip3 install --no-cache-dir -r /extra.txt && pip3 install --no-cache-dir --upgrade netius
 
