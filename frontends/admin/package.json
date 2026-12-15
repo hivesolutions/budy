@@ -1,0 +1,33 @@
+{
+    "name": "budy-admin",
+    "version": "0.1.0",
+    "description": "Budy Admin UI",
+    "private": true,
+    "scripts": {
+        "build": "parcel build index.html --dist-dir ../../src/budy/static/admin-ui --public-url /admin-ui",
+        "dev": "parcel index.html --port 3000",
+        "lint": "eslint .",
+        "pretty": "prettier --config .prettierrc \"./**/*.{ts,tsx,css,json}\" --write",
+        "test": "vitest run"
+    },
+    "dependencies": {
+        "ionicons": "^8.1.0",
+        "react": "^18.3.1",
+        "react-dom": "^18.3.1",
+        "react-router-dom": "^6.26.1"
+    },
+    "devDependencies": {
+        "@parcel/transformer-typescript-tsc": "^2.12.0",
+        "@testing-library/dom": "^10.4.2",
+        "@testing-library/react": "^16.3.3",
+        "@types/react": "^18.3.3",
+        "@types/react-dom": "^18.3.0",
+        "@vitest/coverage-v8": "^5.0.5",
+        "eslint": "^8.57.0",
+        "jsdom": "^30.1.3",
+        "parcel": "^2.12.0",
+        "prettier": "^3.3.3",
+        "typescript": "^5.5.4",
+        "vitest": "^5.0.5"
+    }
+}

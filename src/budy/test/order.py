@@ -1204,6 +1204,44 @@ class OrderTest(unittest.TestCase):
 
         self.assertEqual(product.quantity_hand, 3.0)
 
+    def test_indexes(self):
+        indexes = budy.Order.indexes()
+
+        self.assertIn(("meta.omni_timestamp", "hashed"), indexes)
+        self.assertIn(("status", True), indexes)
+        self.assertIn(("omni_pending", "hashed"), indexes)
+        self.assertEqual(indexes.count(("meta.omni_timestamp", "hashed")), 1)
+
+        if not budy.Order._is_mongo():
+            return
+
+        # the paid orders not imported into Omni (a few among the many
+        # imported ones) are found through the index of the time of the
+        # import (built as in the setup of the model, as the database is
+        # dropped by every test), instead of going through every order
+        order = budy.Order(paid=True)
+        order.save()
+
+        budy.Order._build_indexes()
+
+        collection = budy.Order._collection()._base
+        collection.insert_many(
+            [
+                dict(paid=True, status="completed", meta=dict(omni_timestamp=1.0))
+                for _index in range(100)
+            ]
+        )
+        keys = [index["key"] for index in collection.index_information().values()]
+        self.assertIn([("meta.omni_timestamp", "hashed")], keys)
+
+        plan = collection.find(
+            {"paid": True, "status": {"$ne": "canceled"}, "meta.omni_timestamp": None}
+        ).explain()["queryPlanner"]["winningPlan"]
+        while "inputStage" in plan:
+            plan = plan["inputStage"]
+        self.assertEqual(plan["stage"], "IXSCAN")
+        self.assertEqual(plan["keyPattern"], {"meta.omni_timestamp": "hashed"})
+
     def test_get_omni_threshold(self):
         def build_api(value):
             return appier.MockObject(

@@ -1,0 +1,15 @@
+.content {
+    flex: 1;
+    padding: 20px 20px 32px;
+    overflow-y: auto;
+}
+
+.content > * {
+    max-width: 1440px;
+}
+
+@media (max-width: 768px) {
+    .content {
+        padding: 16px;
+    }
+}

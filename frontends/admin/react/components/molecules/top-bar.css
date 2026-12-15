@@ -1,0 +1,110 @@
+.top-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 52px;
+    padding: 8px 20px;
+    background-color: var(--color-white);
+    border-bottom: 1px solid var(--color-gray-200);
+}
+
+.top-bar-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+}
+
+.top-bar-toggle {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--color-gray-600);
+    cursor: pointer;
+}
+
+.top-bar-toggle:hover {
+    background-color: var(--color-gray-100);
+    color: var(--color-gray-900);
+}
+
+.top-bar-breadcrumb {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: 13px;
+    color: var(--color-gray-500);
+}
+
+.top-bar-breadcrumb .icon {
+    font-size: 12px;
+    color: var(--color-gray-500);
+}
+
+.top-bar-breadcrumb-link {
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--color-gray-600);
+}
+
+.top-bar-breadcrumb-link:hover {
+    color: var(--color-gray-900);
+}
+
+.top-bar-breadcrumb-current {
+    font-weight: 500;
+    color: var(--color-gray-900);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.top-bar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.top-bar-refresh {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border: 1px solid var(--color-gray-200);
+    border-radius: var(--radius-sm);
+    background-color: var(--color-white);
+    color: var(--color-gray-700);
+    cursor: pointer;
+}
+
+.top-bar-refresh:hover {
+    background-color: var(--color-gray-50);
+    color: var(--color-gray-900);
+}
+
+@media (max-width: 768px) {
+    .top-bar {
+        flex-wrap: wrap;
+        padding: 8px 16px;
+    }
+
+    .top-bar-toggle {
+        display: flex;
+    }
+
+    .top-bar-breadcrumb-root,
+    .top-bar-breadcrumb-root + .icon {
+        display: none;
+    }
+}

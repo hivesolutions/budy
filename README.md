@@ -83,6 +83,28 @@ Code coverage of at least 75% of the code base should be considered a priority.
 | **SEEPLUS_KEY**           | `str` | If provided offers a way to ensure shared key authentication in Seeplus Webhook update calls. |
 | **SEEPLUS_FULFILMENT_ID** | `int` | The ID of the Store that will be used for the fulfilment of the orders.                       |
 
+## Admin UI
+
+A React-based admin interface is available under `frontends/admin/` for running the store day to day, starting with the orders that need action and their pages. It's built with the components of the [Colony Print](https://github.com/hivesolutions/colony-print) admin.
+
+```bash
+cd frontends/admin
+npm install
+npm run build
+```
+
+The built assets are output to `src/budy/static/admin-ui/` and served at `/admin-ui` when the server is running, next to the current admin and signing in with its administrator accounts. The Docker image builds them on its own, as does the release of the package to PyPI.
+
+The counts of its lists come from `GET /api/orders/count`, which takes the same filters as the lists of the admin API (e.g. `find_d=status:equals:paid`), and the figures of its home from `GET /api/orders/figures`, which sums the orders paid in a period of a month at most (`start` and `end`, in seconds) that were not canceled nor returned, with their sales per currency. Both require an administrator and apply the views of the roles of the account, as the lists do.
+
+Its unit tests (under `frontends/admin/react/test/`) run with [Vitest](https://vitest.dev/), with their coverage measured by its `--coverage` option. They require Node.js 22.22 (or 24.15) and newer, as Vitest and jsdom do, and run on every push in the `Admin Workflow`.
+
+```bash
+cd frontends/admin
+npm test
+npm test -- --coverage
+```
+
 ## License
 
 Budy is currently licensed under the [Apache License, Version 2.0](http://www.apache.org/licenses/).
