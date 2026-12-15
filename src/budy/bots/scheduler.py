@@ -31,6 +31,7 @@ __license__ = "Apache License, Version 2.0"
 import appier
 
 from . import omni_bot
+from . import pickup_bot
 from . import tracking_bot
 
 LOOP_TIMEOUT = 30.0
@@ -51,11 +52,13 @@ class Scheduler(appier.Scheduler):
         appier.Scheduler.__init__(self, owner, timeout=LOOP_TIMEOUT, *args, **kwargs)
         self.omni_bot = omni_bot.OmniBot(owner=owner, **kwargs)
         self.tracking_bot = tracking_bot.TrackingBot(owner=owner, **kwargs)
+        self.pickup_bot = pickup_bot.PickupBot(owner=owner, **kwargs)
 
     def tick(self):
         appier.Scheduler.tick(self)
         self.omni_bot.tick()
         self.tracking_bot.tick()
+        self.pickup_bot.tick()
 
 
 class ImportScheduler(appier.Scheduler):
