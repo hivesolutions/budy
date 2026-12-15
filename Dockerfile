@@ -4,7 +4,7 @@ ADD frontends/admin /frontends/admin
 
 WORKDIR /frontends/admin
 
-RUN npm install && npm run build
+RUN npm ci && npm run build
 
 FROM python:3.14-alpine
 

@@ -42,6 +42,17 @@ jobs:
           pip install pytest
           ADAPTER=tiny pytest
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+
+      - name: Build the admin UI
+        working-directory: frontends/admin
+        run: |
+          npm ci
+          npm run build
+
       - name: Build and publish to PyPI
         run: |
           pip install twine build
