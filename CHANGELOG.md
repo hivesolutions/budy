@@ -9,7 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-*
+* Order created event, notified once when the order is placed, before the one of its payment - [#292](https://github.com/hivesolutions/ustore-neo/issues/292)
+* Ready status of the orders picked up in a store, marked from the back office and notified once - [#292](https://github.com/hivesolutions/ustore-neo/issues/292)
+* Review bot asking for an opinion on the orders some days after they are received, once per order - [#292](https://github.com/hivesolutions/ustore-neo/issues/292)
 
 ### Changed
 
