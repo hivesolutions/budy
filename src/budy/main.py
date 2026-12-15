@@ -49,6 +49,7 @@ class BudyApp(appier.WebApp):
         self.scheduler = bots.Scheduler(self)
         self.import_scheduler = bots.ImportScheduler(self)
         self.omni_api = None
+        self.colony_print_api = None
 
     def start(self):
         appier.WebApp.start(self)
@@ -86,6 +87,14 @@ class BudyApp(appier.WebApp):
             return self.omni_api
         self.omni_api = omni.API()
         return self.omni_api
+
+    def get_colony_print_api(self):
+        import colony_print
+
+        if self.colony_print_api:
+            return self.colony_print_api
+        self.colony_print_api = colony_print.API()
+        return self.colony_print_api
 
     def _version(self):
         return "0.19.0"

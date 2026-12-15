@@ -70,6 +70,7 @@ describe("SideBarTest", () => {
                 .mockImplementation(async (options) =>
                     options.filters.includes("status:equals:paid") ? 3 : 2
                 ),
+            countPickups: vi.fn().mockResolvedValue({ active: 4 }),
             logout: vi.fn().mockResolvedValue(undefined)
         } as unknown as BudyAPI;
     });
@@ -98,7 +99,8 @@ describe("SideBarTest", () => {
                 .map((link) => [link.textContent, link.getAttribute("href")])
         ).toEqual([
             ["Home", "/"],
-            ["Orders5", "/orders"]
+            ["Orders5", "/orders"],
+            ["Store pickups4", "/pickups"]
         ]);
     });
 
@@ -180,10 +182,35 @@ describe("SideBarTest", () => {
         });
     });
 
+    test("test_badges_pickups", async () => {
+        // the store pickups that need action are counted too, the ones
+        // of the shop of the account for a shop account
+        await renderBar("/");
+        const pickups = screen.getByRole("link", { name: /^Store pickups/ });
+        const badge = pickups.querySelector(".side-bar-badge");
+        expect(badge?.textContent).toBe("4");
+        expect(badge?.getAttribute("title")).toBe(
+            "4 store pickups that need action"
+        );
+        expect(api.countPickups).toHaveBeenCalledWith();
+        cleanup();
+
+        // a count that can't be retrieved hides its badge only
+        api.countPickups = vi.fn().mockRejectedValue(new Error("Forbidden"));
+        await renderBar("/");
+        expect(
+            screen.getByRole("link", { name: "Store pickups" })
+        ).toBeTruthy();
+        expect(screen.getByRole("link", { name: /^Orders/ }).textContent).toBe(
+            "Orders5"
+        );
+    });
+
     test("test_badges_idle", async () => {
         // without orders to handle there's no badge, as there's nothing
         // that requires the attention of the user
         api.countOrders = vi.fn().mockResolvedValue(0);
+        api.countPickups = vi.fn().mockResolvedValue({ active: 0 });
         const { container } = await renderBar("/");
         expect(container.querySelector(".side-bar-badge")).toBe(null);
     });
@@ -195,9 +222,9 @@ describe("SideBarTest", () => {
             .fn()
             .mockResolvedValueOnce(3)
             .mockRejectedValueOnce(new Error("Forbidden"));
-        const { container } = await renderBar("/");
-        expect(container.querySelector(".side-bar-badge")).toBe(null);
-        expect(screen.getByRole("link", { name: "Orders" })).toBeTruthy();
+        await renderBar("/");
+        const orders = screen.getByRole("link", { name: "Orders" });
+        expect(orders.querySelector(".side-bar-badge")).toBe(null);
     });
 
     test("test_click", async () => {
@@ -216,6 +243,7 @@ describe("SideBarTest", () => {
         await renderBar("/");
         expect(api.countOrders).toHaveBeenCalledTimes(2);
         api.countOrders = vi.fn().mockResolvedValue(0);
+        api.countPickups = vi.fn().mockResolvedValue({ active: 0 });
         await act(async () => {
             fireEvent.click(screen.getByRole("link", { name: /^Orders/ }));
         });
@@ -235,6 +263,7 @@ describe("SideBarTest", () => {
         await renderBar("/");
         expect(screen.getByText("Connecting")).toBeTruthy();
         api.countOrders = vi.fn().mockResolvedValue(0);
+        api.countPickups = vi.fn().mockResolvedValue({ active: 0 });
         await act(async () => {
             fireEvent.click(screen.getByRole("link", { name: /^Orders/ }));
         });
@@ -275,6 +304,7 @@ describe("SideBarTest", () => {
     test("test_status_unreachable", async () => {
         api.ping = vi.fn().mockRejectedValue(new Error("Offline"));
         api.countOrders = vi.fn().mockRejectedValue(new Error("Offline"));
+        api.countPickups = vi.fn().mockRejectedValue(new Error("Offline"));
         const { container } = await renderBar("/");
         expect(screen.getByText("API unreachable")).toBeTruthy();
         expect(container.querySelector(".side-bar-badge")).toBe(null);
@@ -287,6 +317,7 @@ describe("SideBarTest", () => {
         // an expired session (whose counts are refused) is not shown as
         // an unreachable server, as the health is the one of the ping
         api.countOrders = vi.fn().mockRejectedValue(new Error("Forbidden"));
+        api.countPickups = vi.fn().mockRejectedValue(new Error("Forbidden"));
         const { container } = await renderBar("/");
         expect(screen.getByText("API healthy")).toBeTruthy();
         expect(container.querySelector(".side-bar-badge")).toBe(null);

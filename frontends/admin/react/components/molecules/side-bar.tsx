@@ -9,7 +9,12 @@ import React, {
     useState
 } from "react";
 import { useLocation } from "react-router-dom";
-import { homeOutline, logOutOutline, receiptOutline } from "ionicons/icons";
+import {
+    homeOutline,
+    logOutOutline,
+    receiptOutline,
+    storefrontOutline
+} from "ionicons/icons";
 
 import { useAPI, useLogout } from "../../hooks";
 import { DataContext } from "../../contexts";
@@ -41,7 +46,14 @@ const GROUPS: SideBarGroup[] = [
     },
     {
         label: "Store",
-        items: [{ label: "Orders", path: "/orders", icon: receiptOutline }]
+        items: [
+            { label: "Orders", path: "/orders", icon: receiptOutline },
+            {
+                label: "Store pickups",
+                path: "/pickups",
+                icon: storefrontOutline
+            }
+        ]
     }
 ];
 
@@ -57,6 +69,7 @@ export const SideBar: FC<SideBarProps> = ({ open, onClose }) => {
     const { username } = useContext(DataContext);
     const [healthy, setHealthy] = useState<boolean | null>(null);
     const [orders, setOrders] = useState<number | null>(null);
+    const [pickups, setPickups] = useState<number | null>(null);
 
     // keeps the number of the navigation whose status is retrieved, so
     // that the status of a navigation (or of a side bar) that is gone
@@ -68,14 +81,16 @@ export const SideBar: FC<SideBarProps> = ({ open, onClose }) => {
     // session is not shown as an unreachable server
     const fetchStatus = useCallback(async () => {
         const current = navigation.current;
-        const [pingData, ...counts] = await Promise.all([
+        const [pingData, pickupsData, ...counts] = await Promise.all([
             api.ping().catch(() => null),
+            api.countPickups().catch(() => null),
             ...ORDERS_ACTION.map((tab) =>
                 api.countOrders({ filters: tab.filters }).catch(() => null)
             )
         ]);
         if (navigation.current !== current) return;
         setHealthy(pingData !== null);
+        setPickups(pickupsData ? pickupsData.active : null);
         setOrders(
             counts.every((count) => count !== null)
                 ? counts.reduce((total, count) => total + count, 0)
@@ -105,8 +120,19 @@ export const SideBar: FC<SideBarProps> = ({ open, onClose }) => {
                 </span>
             );
         }
+        if (pickups) {
+            badges.set(
+                "/pickups",
+                <span
+                    className="side-bar-badge"
+                    title={`${pickups} store pickups that need action`}
+                >
+                    {pickups}
+                </span>
+            );
+        }
         return badges;
-    }, [orders]);
+    }, [orders, pickups]);
 
     const classes = useMemo(
         () =>

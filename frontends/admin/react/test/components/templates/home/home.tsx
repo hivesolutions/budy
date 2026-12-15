@@ -75,6 +75,7 @@ describe("HomeTest", () => {
                 .mockImplementation(async (options) =>
                     options.filters.includes("status:equals:paid") ? 4 : 0
                 ),
+            countPickups: vi.fn().mockResolvedValue({ active: 3 }),
             figures: mockFigures(
                 {
                     orders: 2,
@@ -142,11 +143,13 @@ describe("HomeTest", () => {
             ["4", "Paid orders to invoice", "/orders?tab=invoice"],
             ["0", "Orders to ship", "/orders?tab=ship"],
             ["0", "Store pickup orders", "/orders?tab=pickup"],
-            ["0", "Paid orders not in Omni", "/orders?tab=omni"]
+            ["0", "Paid orders not in Omni", "/orders?tab=omni"],
+            ["3", "Store pickups to work", "/pickups"]
         ]);
         expect(
             container.querySelectorAll(".home-queue-count-active").length
-        ).toBe(1);
+        ).toBe(2);
+        expect(api.countPickups).toHaveBeenCalledWith();
         expect(
             screen
                 .getByRole("link", { name: "View paid orders to invoice" })
@@ -281,12 +284,14 @@ describe("HomeTest", () => {
         // shown as zero, and the lists that can't be retrieved are told
         // so, instead of being shown as lists with nothing in them
         api.countOrders = vi.fn().mockRejectedValue(new Error("Forbidden"));
+        api.countPickups = vi.fn().mockRejectedValue(new Error("Forbidden"));
         api.figures = vi.fn().mockRejectedValue(new Error("Forbidden"));
         api.listOrders = vi.fn().mockRejectedValue(new Error("Forbidden"));
         api.listStores = vi.fn().mockRejectedValue(new Error("Forbidden"));
         api.listProducts = vi.fn().mockRejectedValue(new Error("Offline"));
         const { container } = await renderHome();
         expect(queues(container).map((queue) => queue[0])).toEqual([
+            "-",
             "-",
             "-",
             "-",

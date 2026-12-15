@@ -30,7 +30,14 @@ __license__ = "Apache License, Version 2.0"
 
 import unittest
 
+import appier
+
 from budy import barcode
+
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
 
 
 class BarcodeTest(unittest.TestCase):
@@ -118,3 +125,31 @@ class BarcodeTest(unittest.TestCase):
         # per character and the checksum one) and four in the stop symbol
         svg = barcode.to_svg(barcode.code128("BD-1"))
         self.assertEqual(svg.count("<rect "), 3 * 6 + 4)
+
+    def test_to_png(self):
+        if Image == None:
+            self.skipTest("Pillow is not available")
+
+        modules = barcode.code128("BD-1")
+        data = barcode.to_png(modules, height=40, scale=2)
+
+        # the image is an opaque PNG (as the printing documents use its
+        # alpha as the mask) with two pixels per module (and its blank
+        # margin) of width, and the bars in black on white
+        image = Image.open(appier.legacy.BytesIO(data))
+        white, black = (255, 255, 255, 255), (0, 0, 0, 255)
+        self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(image.mode, "RGBA")
+        self.assertEqual(image.size, ((len(modules) + 20) * 2, 40))
+        self.assertEqual(image.getpixel((0, 0)), white)
+        self.assertEqual(image.getpixel((20, 20)), black)
+        self.assertEqual(image.getpixel((21, 20)), black)
+        self.assertEqual(image.getpixel((22, 20)), black)
+        self.assertEqual(image.getpixel((24, 20)), white)
+
+        # every column follows its module, bars and spaces alike
+        columns = "".join(
+            "1" if image.getpixel((20 + index * 2, 0)) == black else "0"
+            for index in range(len(modules))
+        )
+        self.assertEqual(columns, modules)

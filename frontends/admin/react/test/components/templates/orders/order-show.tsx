@@ -155,7 +155,8 @@ describe("OrderShowTest", () => {
                     options.filters[0].startsWith("id:lt:")
                         ? [{ id: 11 }]
                         : [{ id: 13 }]
-                )
+                ),
+            listPickups: vi.fn().mockResolvedValue({ total: 0, pickups: [] })
         } as unknown as BudyAPI;
     });
 
@@ -337,6 +338,7 @@ describe("OrderShowTest", () => {
             "Imported15 Oct, 14:03FS 2026/1043"
         );
         expect(section(container, "Delivery")).toBe("CTT");
+        expect(api.listPickups).not.toHaveBeenCalled();
         expect(section(container, "Inventory")).toBe("Decremented");
     });
 
@@ -383,6 +385,43 @@ describe("OrderShowTest", () => {
         expect(section(container, "Shipping address")).toBe(undefined);
         expect(section(container, "Store pickup")).toBe("Loja Norte");
         expect(section(container, "Delivery")).toBe(undefined);
+        expect(api.listPickups).toHaveBeenCalledWith({
+            stage: "all",
+            order: 12
+        });
+    });
+
+    test("test_render_pickup_link", async () => {
+        // the order of a store pickup run by budy links to its pickup,
+        // with the status of the pickup
+        api.getOrder = vi
+            .fn()
+            .mockResolvedValue(
+                mockOrder({
+                    status: "paid",
+                    store: { id: 1, name: "Loja Norte" }
+                })
+            );
+        api.listPickups = vi.fn().mockResolvedValue({
+            total: 1,
+            pickups: [{ id: 7, status: "in_transit", overdue: false }]
+        });
+        const { container } = await renderShow();
+        expect(section(container, "Store pickup")).toBe(
+            "Loja NorteIn transitOpen pickup"
+        );
+        expect(
+            screen
+                .getByRole("link", { name: "Open pickup" })
+                .getAttribute("href")
+        ).toBe("/pickups/7");
+        cleanup();
+
+        // a pickup that can't be retrieved is left out, as an order
+        // whose pickup is not run by budy
+        api.listPickups = vi.fn().mockRejectedValue(new Error("Forbidden"));
+        const result = await renderShow();
+        expect(section(result.container, "Store pickup")).toBe("Loja Norte");
     });
 
     test("test_render_details", async () => {

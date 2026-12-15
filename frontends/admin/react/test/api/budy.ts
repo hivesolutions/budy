@@ -331,6 +331,142 @@ describe("BudyAPITest", () => {
         );
     });
 
+    test("test_list_pickups", async () => {
+        // the active pickups are listed by default, with their total
+        const list = { total: 1, pickups: [{ id: 7 }] };
+        fetch.mockResolvedValue(
+            new Response(JSON.stringify(list), { status: 200 })
+        );
+        expect(await api.listPickups()).toEqual(list);
+        const [url, options] = fetch.mock.calls[0];
+        expect(url).toBe("https://budy.example.com/api/pickups?");
+        expect(options.headers["X-Session-Id"]).toBe("sid");
+    });
+
+    test("test_list_pickups_options", async () => {
+        fetch.mockImplementation(
+            async () => new Response(JSON.stringify({}), { status: 200 })
+        );
+        await api.listPickups({
+            stage: "ready",
+            query: "BD-1",
+            store: 3,
+            order: 12,
+            skip: 25,
+            limit: 25
+        });
+        const [url] = fetch.mock.calls[0];
+        expect(url).toBe(
+            "https://budy.example.com/api/pickups?stage=ready&query=BD-1&store=3&order=12&skip=25&limit=25"
+        );
+
+        // no store (all of the stores) and the first page are left out,
+        // as the defaults of the server
+        await api.listPickups({ stage: "all", store: null, skip: 0 });
+        expect(fetch.mock.calls[1][0]).toBe(
+            "https://budy.example.com/api/pickups?stage=all"
+        );
+    });
+
+    test("test_count_pickups", async () => {
+        const counts = { active: 3, shop: null };
+        fetch.mockImplementation(
+            async () => new Response(JSON.stringify(counts), { status: 200 })
+        );
+        expect(await api.countPickups()).toEqual(counts);
+        expect(fetch.mock.calls[0][0]).toBe(
+            "https://budy.example.com/api/pickups/count?"
+        );
+        await api.countPickups(3);
+        expect(fetch.mock.calls[1][0]).toBe(
+            "https://budy.example.com/api/pickups/count?store=3"
+        );
+    });
+
+    test("test_get_pickup", async () => {
+        fetch.mockImplementation(
+            async () => new Response(JSON.stringify({ id: 7 }), { status: 200 })
+        );
+        expect(await api.getPickup("7")).toEqual({ id: 7 });
+        expect(fetch.mock.calls[0][0]).toBe(
+            "https://budy.example.com/api/pickups/7"
+        );
+        await api.getPickup("7/dispatch");
+        expect(fetch.mock.calls[1][0]).toBe(
+            "https://budy.example.com/api/pickups/7%2Fdispatch"
+        );
+    });
+
+    test("test_act_pickup", async () => {
+        // the action is posted with its parameters as JSON, the pickup
+        // being returned as it ends up
+        fetch.mockImplementation(
+            async () =>
+                new Response(JSON.stringify({ id: 7, status: "collected" }), {
+                    status: 200
+                })
+        );
+        expect(await api.actPickup(7, "confirm", { code: "123456" })).toEqual({
+            id: 7,
+            status: "collected"
+        });
+        const [url, options] = fetch.mock.calls[0];
+        expect(url).toBe("https://budy.example.com/api/pickups/7/confirm");
+        expect(options.method).toBe("POST");
+        expect(options.headers["Content-Type"]).toBe("application/json");
+        expect(options.headers["X-Session-Id"]).toBe("sid");
+        expect(JSON.parse(options.body)).toEqual({ code: "123456" });
+
+        await api.actPickup(7, "dispatch");
+        expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({});
+    });
+
+    test("test_act_pickup_error", async () => {
+        // the reason of the refused action is the message of the error
+        fetch.mockResolvedValue(
+            new Response(
+                JSON.stringify({ result: "error", message: "Invalid code" }),
+                { status: 400 }
+            )
+        );
+        await expect(
+            api.actPickup(7, "confirm", { code: "1" })
+        ).rejects.toThrow("Invalid code");
+    });
+
+    test("test_scan_pickup", async () => {
+        const result = { action: "received", pickup: { id: 7 } };
+        fetch.mockResolvedValue(
+            new Response(JSON.stringify(result), { status: 200 })
+        );
+        expect(await api.scanPickup("TRF00001")).toEqual(result);
+        const [url, options] = fetch.mock.calls[0];
+        expect(url).toBe("https://budy.example.com/api/pickups/scan");
+        expect(options.method).toBe("POST");
+        expect(JSON.parse(options.body)).toEqual({ barcode: "TRF00001" });
+    });
+
+    test("test_print_tags", async () => {
+        const results = [
+            { id: 7, printed: true, job: "job-1" },
+            { id: 8, printed: false, message: "No printer" }
+        ];
+        fetch.mockResolvedValue(
+            new Response(JSON.stringify({ results: results }), { status: 200 })
+        );
+        expect(await api.printTags([7, 8])).toEqual(results);
+        const [url, options] = fetch.mock.calls[0];
+        expect(url).toBe("https://budy.example.com/api/pickups/print");
+        expect(JSON.parse(options.body)).toEqual({ ids: [7, 8] });
+    });
+
+    test("test_tags_pdf_url", () => {
+        expect(api.tagsPdfUrl([7, 8])).toBe(
+            "https://budy.example.com/api/pickups/tags.pdf?ids=7,8"
+        );
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
     test("test_ping", async () => {
         fetch.mockResolvedValue(
             new Response(JSON.stringify({ time: 100 }), { status: 200 })

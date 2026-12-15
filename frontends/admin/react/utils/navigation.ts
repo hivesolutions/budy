@@ -5,7 +5,8 @@
  */
 const SECTIONS = new Map<string, { label: string; group?: string }>([
     ["", { label: "Home" }],
-    ["orders", { label: "Orders", group: "Store" }]
+    ["orders", { label: "Orders", group: "Store" }],
+    ["pickups", { label: "Store pickups", group: "Store" }]
 ]);
 
 export interface Breadcrumb {
