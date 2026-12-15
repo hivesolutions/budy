@@ -126,6 +126,15 @@ class PickupAPITest(unittest.TestCase):
             [pickup["id"] for pickup in data["pickups"]], [first.id, third.id]
         )
 
+        # the pickups of the shop are paged as the other ones, with the
+        # total of the ones it hosts and sends (each one counted once)
+        data = self._get("/api/pickups?skip=1&limit=1", headers)
+        self.assertEqual(data["total"], 2)
+        self.assertEqual([pickup["id"] for pickup in data["pickups"]], [third.id])
+
+        data = self._get("/api/pickups?stage=all&skip=2", headers)
+        self.assertEqual(data, dict(total=2, pickups=[]))
+
         # while the back office views as any shop, or as every shop
         headers = self._login(username="office")
         data = self._get("/api/pickups?store=%d" % norte.id, headers)

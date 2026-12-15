@@ -79,9 +79,14 @@ class PickupAPIController(root.RootAPIController):
         order = self.field("order", cast=int)
         skip = self.field("skip", 0, cast=int)
         limit = self.field("limit", 25, cast=int)
-        pickups = self._find(stage, shop=self._viewing(), query=query, order=order)
-        total = len(pickups)
-        pickups = pickups[skip : skip + limit] if limit else pickups[skip:]
+        pickups, total = self._find(
+            stage,
+            shop=self._viewing(),
+            query=query,
+            order=order,
+            skip=skip,
+            limit=limit,
+        )
         return dict(total=total, pickups=[self._summary(pickup) for pickup in pickups])
 
     @appier.route("/api/pickups/count", "GET", json=True)
@@ -93,7 +98,7 @@ class PickupAPIController(root.RootAPIController):
             for stage in LIST_STAGES
         )
         counts["active"] = sum(counts[stage] for stage in budy.Pickup.ACTIVE_STAGES)
-        counts["overdue"] = len(self._find("overdue", shop=shop))
+        counts["overdue"] = self._find("overdue", shop=shop, limit=1)[1]
         counts["all"] = sum(counts[stage] for stage in LIST_STAGES)
 
         # the shop of the account (if any) is returned with the counts, so
@@ -230,15 +235,17 @@ class PickupAPIController(root.RootAPIController):
         if not is_scoped:
             raise appier.SecurityError(message="Pickup of another store", code=403)
 
-    def _find(self, stage, shop=None, query=None, order=None):
+    def _find(self, stage, shop=None, query=None, order=None, skip=0, limit=0):
         """
-        Finds the pickups of the provided stage (eg: the active ones,
-        all of them or the overdue ones), of the provided store (the
+        Finds a page of the pickups of the provided stage (eg: the active
+        ones, all of them or the overdue ones), of the provided store (the
         ones it hosts or sends), matching the query (the reference or
-        email of the order, or the transfer of the pickup).
+        email of the order, or the transfer of the pickup), with the total
+        of the pickups found.
 
         The active pickups are the oldest first (as they're worked by
-        their age), the other ones the newest first.
+        their age), the other ones the newest first, only the pickups of
+        the page being loaded, as the pickups closed pile up with time.
 
         :type stage: String
         :param stage: The stage of the pickups, `active`, `overdue`,
@@ -250,8 +257,13 @@ class PickupAPIController(root.RootAPIController):
         the identifier of the Omni transfer of a pickup.
         :type order: int
         :param order: The identifier of the order of the pickups.
-        :rtype: list
-        :return: The pickups found.
+        :type skip: int
+        :param skip: The number of pickups skipped, before the page.
+        :type limit: int
+        :param limit: The number of pickups of the page, all of them
+        in case it's zero.
+        :rtype: tuple
+        :return: The page of the pickups found and their total.
         """
 
         if stage == "active":
@@ -287,18 +299,36 @@ class PickupAPIController(root.RootAPIController):
             }
 
         sort = [("id", 1 if stage in ("active", "overdue") else -1)]
-        if shop:
-            pickups = budy.Pickup.find(
-                store=shop, sort=sort, **kwargs
-            ) + budy.Pickup.find(source=shop, sort=sort, **kwargs)
-            pickups = list(dict((pickup.id, pickup) for pickup in pickups).values())
-            pickups.sort(key=lambda pickup: pickup.id, reverse=sort[0][1] == -1)
-        else:
-            pickups = budy.Pickup.find(sort=sort, **kwargs)
+        end = skip + limit if limit else None
 
+        # the overdue pickups are the ready ones past their deadline, as
+        # verified by the pickups themselves (there are few ready ones)
         if stage == "overdue":
+            pickups = self._find("ready", shop=shop, query=query, order=order)[0]
             pickups = [pickup for pickup in pickups if pickup.is_expired]
-        return pickups
+            return pickups[skip:end], len(pickups)
+
+        # the pickups of a shop are the ones it hosts and the ones it sends,
+        # merged by their identifiers (with no need to load them) so that only
+        # the pickups of the page are loaded
+        if shop:
+            ids = set()
+            for name in ("store", "source"):
+                kwargs[name] = shop
+                ids.update(
+                    pickup["id"]
+                    for pickup in budy.Pickup.find(
+                        fields=("id",), map=True, fill=False, build=False, **kwargs
+                    )
+                )
+                del kwargs[name]
+            ids = sorted(ids, reverse=sort[0][1] == -1)
+            page = ids[skip:end]
+            pickups = budy.Pickup.find(id={"$in": page}, sort=sort) if page else []
+            return pickups, len(ids)
+
+        pickups = budy.Pickup.find(sort=sort, skip=skip, limit=limit, **kwargs)
+        return pickups, budy.Pickup.count(**kwargs)
 
     def _count(self, statuses, shop=None):
         kwargs = dict(status={"$in": list(statuses)})
