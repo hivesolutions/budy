@@ -37,7 +37,7 @@
                 <div class="tag-code">{{ order.reference }}</div>
             </section>
             <section class="tag-section">
-                <h2 class="tag-title">Contents · {{ units }} x</h2>
+                <h2 class="tag-title">Contents · {{ units }}</h2>
                 <ul class="tag-items">
                     {% for item in items %}
                         <li class="tag-item">

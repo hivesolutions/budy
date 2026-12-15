@@ -75,7 +75,7 @@ class PickupAPITest(unittest.TestCase):
         # as a Code 128 of its SKU
         self.assertIn(barcode.to_svg(barcode.upca("036000291452")), data)
         self.assertIn(barcode.to_svg(barcode.code128("0202ARG0003")), data)
-        self.assertIn("Contents · 3 x", data)
+        self.assertIn("Contents · 3<", data)
 
     def test_tag_reserve(self):
         pickup = self._create_pickup(source=10)
