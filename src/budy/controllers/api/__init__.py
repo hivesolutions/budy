@@ -39,6 +39,7 @@ from . import easypay
 from . import easypay_v2
 from . import media
 from . import order
+from . import pickup
 from . import product
 from . import referral
 from . import root
@@ -62,6 +63,7 @@ from .easypay import EasypayAPIController
 from .easypay_v2 import EasypayV2APIController
 from .media import MediaAPIController
 from .order import OrderAPIController
+from .pickup import PickupAPIController
 from .product import ProductAPIController
 from .referral import ReferralAPIController
 from .root import RootAPIController
