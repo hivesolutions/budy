@@ -367,7 +367,11 @@ class PickupAPITest(unittest.TestCase):
         location = response.headers["Location"]
         self.assertEqual(response.code, 303)
         self.assertIn("prefer_css_page_size=1", location)
-        self.assertIn(appier.legacy.quote("/api/pickups/tags?skey=", safe=""), location)
+        self.assertIn(appier.legacy.quote("/api/pickups/tags?", safe=""), location)
+
+        # the parameters of the page of the tags may come in any order (as
+        # the dictionaries of the older versions of Python are not ordered)
+        self.assertIn(appier.legacy.quote("skey=", safe=""), location)
         self.assertIn(
             appier.legacy.quote("ids=%d%%2C%d" % (first.id, second.id), safe=""),
             location,
