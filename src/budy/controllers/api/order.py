@@ -49,8 +49,49 @@ class OrderAPIController(root.RootAPIController):
     @appier.ensure(token="admin")
     def count(self):
         object = appier.get_object(alias=True, find=True)
-        count = budy.Order.count(**object)
+        count = budy.Order.count_v(**object)
         return dict(count=count)
+
+    @appier.route("/api/orders/figures", "GET", json=True)
+    @appier.ensure(token="admin")
+    def figures(self):
+        start = self.field("start", cast=float, mandatory=True)
+        end = self.field("end", cast=float, mandatory=True)
+
+        # the period is bounded to a month, so that a single request
+        # never sums (and loads) every order of the store
+        appier.verify(
+            start < end and end - start <= 31 * 86400,
+            message="Invalid period for the figures",
+            code=400,
+        )
+
+        # sums the orders paid in the period that still stand (not
+        # canceled nor returned), with the views of the account, their
+        # sales being summed per currency, as they can't be added
+        orders = budy.Order.find_v(
+            paid=True,
+            status={"$nin": ["canceled", "returned"]},
+            date={"$gt": start, "$lte": end},
+            fields=("currency", "quantity", "total"),
+            limit=0,
+            map=True,
+        )
+        sales = dict()
+        for order in orders:
+            currency = order.get("currency", None)
+            total, count = sales.get(currency, (0.0, 0))
+            sales[currency] = (total + (order.get("total", None) or 0.0), count + 1)
+        return dict(
+            orders=len(orders),
+            units=sum(order.get("quantity", None) or 0.0 for order in orders),
+            sales=[
+                dict(currency=currency, total=round(total, 2), orders=count)
+                for currency, (total, count) in sorted(
+                    sales.items(), key=lambda item: -item[1][1]
+                )
+            ],
+        )
 
     @appier.route("/api/orders/<int:id>/report", "GET")
     @appier.ensure(token="admin")

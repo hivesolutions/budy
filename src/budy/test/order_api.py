@@ -154,6 +154,38 @@ class OrderAPITest(unittest.TestCase):
         self.assertEqual(response.code, 200)
         self.assertEqual(json.loads(response.data.decode("utf-8")), dict(count=3))
 
+    def test_count_views(self):
+        store = budy.Store(name="store", currency_code="EUR")
+        store.save()
+        other = budy.Store(name="other", currency_code="EUR")
+        other.save()
+
+        self._create_order(store=store)
+        self._create_order(store=other)
+        self._create_order(store=other)
+
+        # the orders are counted with the views of the roles of the
+        # account, as the lists of the admin are, so that an account
+        # restricted to a store only counts the orders of that store
+        role = appier_extras.admin.Role(
+            name="store", tokens=["*"], view_=dict(store=store.id)
+        )
+        role.save(validate=False)
+
+        headers = self._login(roles=[role])
+
+        response = self.app.get("/api/orders/count", headers=headers)
+
+        self.assertEqual(response.code, 200)
+        self.assertEqual(json.loads(response.data.decode("utf-8")), dict(count=1))
+
+        response = self.app.get(
+            "/api/admin/models/order", query="limit=0", headers=headers
+        )
+
+        self.assertEqual(response.code, 200)
+        self.assertEqual(len(json.loads(response.data.decode("utf-8"))), 1)
+
     def test_count_unauthenticated(self):
         self._create_order()
 
@@ -169,7 +201,129 @@ class OrderAPITest(unittest.TestCase):
         self.assertEqual(response.code, 403)
         self.assertNotIn(b"count", response.data)
 
-    def _login(self, type=None):
+    def test_figures(self):
+        if not budy.Order._is_mongo():
+            self.skipTest("The operators of the figures need MongoDB")
+
+        now = 10000000
+
+        self._create_order(status="paid", paid=True, date=now - 60, total=10.0)
+        self._create_order(status="sent", paid=True, date=now - 3600, total=20.0)
+        self._create_order(
+            status="paid",
+            paid=True,
+            date=now - 7200,
+            total=5.0,
+            currency="GBP",
+            quantity=2.0,
+        )
+        self._create_order(status="canceled", paid=True, date=now - 60, total=100.0)
+        self._create_order(status="returned", paid=True, date=now - 60, total=100.0)
+        self._create_order(status="paid", paid=True, date=now - 86400, total=100.0)
+        self._create_order(status="paid", paid=True, date=now + 60, total=100.0)
+        self._create_order(status="waiting_payment", total=100.0)
+
+        headers = self._login()
+
+        # the orders of the period that still stand are summed, the
+        # canceled and returned ones, the ones paid out of it and the
+        # ones not paid being left out, with the sales per currency,
+        # the one of the most orders first
+        response = self.app.get(
+            "/api/orders/figures",
+            query="start=%d&end=%d" % (now - 86400, now),
+            headers=headers,
+        )
+
+        self.assertEqual(response.code, 200)
+        figures = json.loads(response.data.decode("utf-8"))
+        self.assertEqual(figures["orders"], 3)
+        self.assertEqual(figures["units"], 4.0)
+        self.assertEqual(
+            figures["sales"],
+            [
+                dict(currency="EUR", total=30.0, orders=2),
+                dict(currency="GBP", total=5.0, orders=1),
+            ],
+        )
+
+        response = self.app.get(
+            "/api/orders/figures",
+            query="start=%d&end=%d" % (now - 2 * 86400, now - 86400),
+            headers=headers,
+        )
+
+        self.assertEqual(response.code, 200)
+        figures = json.loads(response.data.decode("utf-8"))
+        self.assertEqual(figures["orders"], 1)
+        self.assertEqual(
+            figures["sales"], [dict(currency="EUR", total=100.0, orders=1)]
+        )
+
+    def test_figures_views(self):
+        if not budy.Order._is_mongo():
+            self.skipTest("The operators of the figures need MongoDB")
+
+        now = 10000000
+
+        store = budy.Store(name="store", currency_code="EUR")
+        store.save()
+
+        self._create_order(status="paid", paid=True, date=now, total=10.0, store=store)
+        self._create_order(status="paid", paid=True, date=now, total=20.0)
+
+        role = appier_extras.admin.Role(
+            name="store", tokens=["*"], view_=dict(store=store.id)
+        )
+        role.save(validate=False)
+
+        headers = self._login(roles=[role])
+
+        response = self.app.get(
+            "/api/orders/figures",
+            query="start=%d&end=%d" % (now - 86400, now),
+            headers=headers,
+        )
+
+        self.assertEqual(response.code, 200)
+        figures = json.loads(response.data.decode("utf-8"))
+        self.assertEqual(figures["orders"], 1)
+        self.assertEqual(figures["sales"], [dict(currency="EUR", total=10.0, orders=1)])
+
+    def test_figures_invalid(self):
+        headers = self._login()
+
+        # the period must be a valid one, of a month at most, so that
+        # a request never sums every order of the store
+        for query in (
+            "",
+            "start=100",
+            "start=invalid&end=200",
+            "start=200&end=100",
+            "start=100&end=100",
+            "start=0&end=%d" % (32 * 86400),
+        ):
+            response = self.app.get("/api/orders/figures", query=query, headers=headers)
+
+            self.assertEqual(response.code, 400, query)
+            self.assertNotIn(b"sales", response.data)
+
+    def test_figures_unauthenticated(self):
+        response = self.app.get("/api/orders/figures", query="start=0&end=100")
+
+        self.assertEqual(response.code, 403)
+        self.assertNotIn(b"sales", response.data)
+
+        headers = self._login(type=appier_extras.admin.Account.USER_TYPE)
+
+        response = self.app.get(
+            "/api/orders/figures", query="start=0&end=100", headers=headers
+        )
+
+        self.assertEqual(response.code, 403)
+        self.assertNotIn(b"sales", response.data)
+
+    def _login(self, type=None, roles=None):
         type = type or appier_extras.admin.Account.ADMIN_TYPE
         account = appier_extras.admin.Account(
             username="admin",
@@ -177,6 +331,7 @@ class OrderAPITest(unittest.TestCase):
             password=appier_extras.admin.Account.generate("password"),
             type=type,
             enabled=True,
+            roles=roles or [],
         )
         account.save(validate=False)
         response = self.app.get(
@@ -186,7 +341,17 @@ class OrderAPITest(unittest.TestCase):
         session_id = json.loads(response.data.decode("utf-8"))["session_id"]
         return [("X_SESSION_ID", session_id)]
 
-    def _create_order(self, status=None, paid=False, store=None, meta=None):
+    def _create_order(
+        self,
+        status=None,
+        paid=False,
+        store=None,
+        meta=None,
+        date=None,
+        total=None,
+        currency="EUR",
+        quantity=1.0,
+    ):
         order = budy.Order()
         order.save()
         if status:
@@ -197,5 +362,9 @@ class OrderAPITest(unittest.TestCase):
             order.store = store
         if meta:
             order.meta = meta
+        if date:
+            order.date = date
         order.save()
+        if not total == None:
+            order._set_fields(total=total, currency=currency, quantity=quantity)
         return order
