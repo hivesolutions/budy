@@ -155,6 +155,11 @@ export const PickupShow: FC = () => {
     const list = state?.list;
     const scan = state?.scan;
 
+    // the notice of the scan is shown until the pickup is changed by an
+    // action, as it tells what the scan did (and not what came after it)
+    const [scanned, setScanned] = useState(scan);
+    useEffect(() => setScanned(scan), [scan, location.key]);
+
     // keeps the number of the last fetch of the pickup, so that the
     // pickup of a fetch that is not the last one is ignored
     const fetch = useRef(0);
@@ -220,6 +225,7 @@ export const PickupShow: FC = () => {
         setBusy(action);
         setConfirming(null);
         setOutcome(null);
+        setScanned(undefined);
         try {
             const data = await api.actPickup(pickup.id, action, params);
             setPickup(data);
@@ -401,9 +407,9 @@ export const PickupShow: FC = () => {
                     </>
                 }
             />
-            {scan && SCAN_NOTICES.has(scan) && (
+            {scanned && SCAN_NOTICES.has(scanned) && (
                 <div className="pickup-show-notice" role="status">
-                    {SCAN_NOTICES.get(scan)}
+                    {SCAN_NOTICES.get(scanned)}
                 </div>
             )}
             {failure && <ErrorBox message={failure} />}

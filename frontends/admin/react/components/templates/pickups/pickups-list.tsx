@@ -180,7 +180,7 @@ export const PickupScanner: FC<{ list?: string }> = ({ list }) => {
                 <form className="pickups-list-code" onSubmit={onSubmit}>
                     <TextInput
                         autoFocus
-                        aria-label="Pickup code"
+                        aria-label="Barcode"
                         placeholder="Tag, order or transfer"
                         value={code}
                         onChange={(e) => setCode(e.target.value)}

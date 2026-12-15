@@ -181,6 +181,13 @@
     box-shadow: 0 0 0 1px var(--color-primary-400);
 }
 
+.pickups-list-card .pickups-list-customer,
+.pickups-list-card .pickups-list-detail {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
 .pickups-list-card-head {
     display: flex;
     align-items: center;

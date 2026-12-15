@@ -304,7 +304,7 @@ describe("PickupsListTest", () => {
             .mockResolvedValue({ action: "opened", pickup: mockPickup({}) });
         await renderList();
         fireEvent.click(screen.getByRole("button", { name: "Type a code" }));
-        const input = screen.getByRole("textbox", { name: "Pickup code" });
+        const input = screen.getByRole("textbox", { name: "Barcode" });
         fireEvent.change(input, { target: { value: "  " } });
         await act(async () => {
             fireEvent.click(screen.getByRole("button", { name: "Open" }));

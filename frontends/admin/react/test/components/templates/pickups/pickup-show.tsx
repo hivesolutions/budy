@@ -258,6 +258,22 @@ describe("PickupShowTest", () => {
         expect(screen.getByRole("status").textContent).toBe(
             "Parcel received, scanned at the store"
         );
+
+        // the notice of the scan is gone once the pickup is changed
+        api.actPickup = vi.fn().mockResolvedValue(mockPickup({}));
+        await act(async () => {
+            fireEvent.click(
+                screen.getByRole("button", { name: "Cancel pickup" })
+            );
+        });
+        await act(async () => {
+            fireEvent.click(
+                within(screen.getByRole("dialog")).getByRole("button", {
+                    name: "Cancel pickup"
+                })
+            );
+        });
+        expect(screen.queryByRole("status")).toBe(null);
         cleanup();
 
         await renderShow("/pickups/7", { scan: "unknown" });
