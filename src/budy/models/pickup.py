@@ -436,7 +436,8 @@ class Pickup(base.BudyBase):
         expected = getattr(self.reload(rules=False), "code", None) or ""
         code = (code or "").strip()
         is_valid = hmac.compare_digest(
-            appier.legacy.bytes(code), appier.legacy.bytes(expected)
+            appier.legacy.bytes(code, encoding="utf-8", force=True),
+            appier.legacy.bytes(expected, encoding="utf-8", force=True),
         )
         if not code or not is_valid:
             raise appier.OperationalError(message="Invalid pickup code")
