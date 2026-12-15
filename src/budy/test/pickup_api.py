@@ -280,6 +280,28 @@ class PickupAPITest(unittest.TestCase):
             ],
         )
 
+        # the pickups to print must be valid and bounded in number, as each
+        # one of them creates a print job
+        for ids in ([], ["", " "], [printed.id, "x"], list(range(1, 102))):
+            response = self.app.post(
+                "/api/pickups/print",
+                data=json.dumps(dict(ids=ids)).encode("utf-8"),
+                headers=headers,
+            )
+            self.assertEqual(response.code, 400)
+        self.assertEqual(jobs, ["node-1"])
+
+        # a shop account can't print the tags of other shops, none of the
+        # tags being printed when one of them is of another shop
+        headers = self._login(username="shop-este", store=este)
+        response = self.app.post(
+            "/api/pickups/print",
+            data=json.dumps(dict(ids=[unprinted.id, printed.id])).encode("utf-8"),
+            headers=headers,
+        )
+        self.assertEqual(response.code, 403)
+        self.assertEqual(jobs, ["node-1"])
+
     def test_tags(self):
         norte, sul, este = self._create_stores()
         first = self._create_at(norte, sul)
@@ -302,6 +324,18 @@ class PickupAPITest(unittest.TestCase):
 
         response = self.app.get("/api/pickups/tags", query="ids=", headers=headers)
         self.assertEqual(response.code, 400)
+
+        response = self.app.get(
+            "/api/pickups/tags", query="ids=%d,abc" % first.id, headers=headers
+        )
+        self.assertEqual(response.code, 400)
+
+        # a shop account sees the tags of its own shop only
+        headers = self._login(username="shop-este", store=este)
+        response = self.app.get(
+            "/api/pickups/tags", query="ids=%d" % first.id, headers=headers
+        )
+        self.assertEqual(response.code, 403)
 
     def test_tags_pdf(self):
         norte, sul, este = self._create_stores()
@@ -544,6 +578,24 @@ class PickupAPITest(unittest.TestCase):
         response = self.app.get("/api/pickups/9999/tag", headers=headers)
 
         self.assertEqual(response.code, 404)
+
+    def test_tag_shop(self):
+        norte, sul, este = self._create_stores()
+        pickup = self._create_at(norte, sul)
+
+        # the tag of a pickup is the one of the shops of the pickup, as it
+        # shows the customer and the items of the order
+        headers = self._login(username="shop-sul", store=sul)
+        response = self.app.get("/api/pickups/%d/tag" % pickup.id, headers=headers)
+        self.assertEqual(response.code, 200)
+
+        headers = self._login(username="shop-este", store=este)
+        response = self.app.get("/api/pickups/%d/tag" % pickup.id, headers=headers)
+        self.assertEqual(response.code, 403)
+        self.assertNotIn(pickup.order.reference.encode("utf-8"), response.data)
+
+        response = self.app.get("/api/pickups/%d/tag.pdf" % pickup.id, headers=headers)
+        self.assertEqual(response.code, 403)
 
     def test_tag_pdf(self):
         pickup = self._create_pickup()

@@ -65,6 +65,10 @@ LIST_STAGES = (
 """ The stages listed (and counted) by the admin, by the order of the
 flow of the pickups, besides the overdue ones and all of them """
 
+MAX_TAGS = 100
+""" The maximum number of pickups whose tags are printed (or shown)
+in a single request, bounding the work that a request triggers """
+
 
 class PickupAPIController(root.RootAPIController):
     @appier.route("/api/pickups", "GET", json=True)
@@ -125,9 +129,7 @@ class PickupAPIController(root.RootAPIController):
     def print_tags(self):
         object = appier.get_object()
         results = []
-        for id in object.get("ids", None) or []:
-            pickup = budy.Pickup.get(id=int(id))
-            self._verify_scope(pickup)
+        for pickup in self._pickups(object.get("ids", None)):
             try:
                 job = pickup.print_tag_s()
             except Exception as exception:
@@ -140,14 +142,14 @@ class PickupAPIController(root.RootAPIController):
     @appier.route("/api/pickups/tags", "GET")
     @appier.ensure(token="admin")
     def tags(self):
-        pickups = self._pickups(self.field("ids", ""))
+        pickups = self._pickups(self.field("ids", "").split(","))
         return self._tags(pickups)
 
     @appier.route("/api/pickups/tags.pdf", "GET")
     @appier.ensure(token="admin")
     def tags_pdf(self):
         ids = ",".join(
-            str(pickup.id) for pickup in self._pickups(self.field("ids", ""))
+            str(pickup.id) for pickup in self._pickups(self.field("ids", "").split(","))
         )
         return self._headless("pickup_api.tags", ids=ids)
 
@@ -174,12 +176,14 @@ class PickupAPIController(root.RootAPIController):
     @appier.ensure(token="admin")
     def tag(self, id):
         pickup = budy.Pickup.get_v(id=id)
+        self._verify_scope(pickup)
         return self._tags([pickup])
 
     @appier.route("/api/pickups/<int:id>/tag.pdf", "GET")
     @appier.ensure(token="admin")
     def tag_pdf(self, id):
         pickup = budy.Pickup.get_v(id=id)
+        self._verify_scope(pickup)
         return self._headless("pickup_api.tag", id=pickup.id)
 
     def _shop(self):
@@ -307,12 +311,26 @@ class PickupAPIController(root.RootAPIController):
         )
 
     def _pickups(self, ids):
+        # converts the identifiers of the pickups (as sent, either numbers
+        # or their strings) and bounds their number, verifying the scope of
+        # every one of them before any of their tags is printed or shown
+        ids = [("%s" % id).strip() for id in ids or []]
+        ids = [id for id in ids if id]
+        appier.verify(ids, message="No pickups to print", code=400)
+        appier.verify(
+            len(ids) <= MAX_TAGS,
+            message="At most %d tags are printed at once" % MAX_TAGS,
+            code=400,
+        )
+        try:
+            ids = [int(id) for id in ids]
+        except ValueError:
+            raise appier.OperationalError(message="Invalid pickup IDs", code=400)
         pickups = []
-        for id in [id for id in (ids or "").split(",") if id.strip()]:
-            pickup = budy.Pickup.get(id=int(id))
+        for id in ids:
+            pickup = budy.Pickup.get(id=id)
             self._verify_scope(pickup)
             pickups.append(pickup)
-        appier.verify(pickups, message="No pickups to print", code=400)
         return pickups
 
     def _summary(self, pickup):
