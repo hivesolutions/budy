@@ -41,6 +41,7 @@ import budy
 class PickupTest(unittest.TestCase):
     def setUp(self):
         self.app = budy.BudyApp(level=logging.ERROR)
+        appier.conf_s("PICKUP_TRANSFER", True)
         self.notifications = []
         self._notify_g = appier_extras.admin.Event.__dict__.get("notify_g", None)
         appier_extras.admin.Event.notify_g = classmethod(
@@ -50,6 +51,7 @@ class PickupTest(unittest.TestCase):
         )
 
     def tearDown(self):
+        appier.conf_r("PICKUP_TRANSFER")
         if self._notify_g == None:
             del appier_extras.admin.Event.notify_g
         else:
@@ -281,6 +283,34 @@ class PickupTest(unittest.TestCase):
         # a dispatched pickup is never dispatched again
         self.assertRaises(appier.AssertionError, pickup.dispatch_s)
         self.assertEqual(len(payloads), 1)
+
+    def test_dispatch_carried(self):
+        appier.conf_s("PICKUP_TRANSFER", False)
+        api, payloads = self._build_api()
+
+        # with the pickups not transferring their stock (the default) the
+        # items are just carried to the pickup store, as the sale of the
+        # order already takes their stock, with no Omni transfer
+        pickup = self._create_dispatched(api=api)
+
+        self.assertEqual(payloads, [])
+        self.assertEqual(pickup.status, "in_transit")
+        self.assertNotEqual(pickup.dispatch_date, None)
+        self.assertEqual(pickup.transfer_id, None)
+        self.assertEqual(pickup.transfer_code, None)
+        self.assertEqual(pickup.transport_slip, None)
+        self.assertRaises(appier.AssertionError, pickup.sync_transfer_s)
+
+        # the parcel is received by the barcode of its order, and nothing
+        # is returned when the pickup expires, as nothing was transferred
+        pickup = budy.Pickup.scan_s(pickup.order.reference)
+        pickup.mark_ready_s()
+        pickup.expire_s()
+
+        self.assertEqual(payloads, [])
+        self.assertEqual(pickup.status, "expired")
+        self.assertEqual(pickup.return_id, None)
+        self.assertEqual(budy.Order.get(id=pickup.order.id).status, "canceled")
 
     def test_dispatch_pending(self):
         api, payloads = self._build_api()

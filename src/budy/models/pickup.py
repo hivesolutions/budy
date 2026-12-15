@@ -56,8 +56,9 @@ class Pickup(base.BudyBase):
     """
     Represents the pickup of a paid order at a store, run by
     budy, from the sourcing of its items (in the store itself
-    or in another shop that sends them through an Omni transfer)
-    to their hand-over to the customer, with a pickup code.
+    or in another shop that sends them, through an Omni transfer
+    when the pickups transfer their stock) to their hand-over to
+    the customer, with a pickup code.
     """
 
     STATUS_S = dict(
@@ -102,7 +103,8 @@ class Pickup(base.BudyBase):
         enum=MODE_S,
         observations="""How the items reach the pickup store, either
         reserved in the store itself (that holds every item) or sent
-        from the source store through an Omni transfer""",
+        from the source store (through an Omni transfer when the
+        pickups transfer their stock)""",
     )
 
     code = appier.field(
@@ -329,18 +331,25 @@ class Pickup(base.BudyBase):
     def dispatch_s(self):
         """
         Dispatches the items of the pickup from the source store to
-        the pickup store, creating the Omni transfer between both,
+        the pickup store, creating the Omni transfer between both in
+        case the pickups transfer their stock (`PICKUP_TRANSFER`),
         whose identifier, transport slip and ATCUD are kept for the
         tag of the pickup.
+
+        Otherwise the items are just carried to the pickup store, as
+        the sale of the order (imported into Omni once it's paid)
+        already takes their stock.
         """
 
         self._verify_status("to_dispatch")
         appier.verify(
             not self.transfer_id, message="Pickup already has an Omni transfer"
         )
-        transfer = self._transfer(self.source, self.store)
-        self.transfer_id = transfer["object_id"]
-        self.transfer_code = transfer.get("identifier", None)
+        transfer_enabled = appier.conf("PICKUP_TRANSFER", False, cast=bool)
+        if transfer_enabled:
+            transfer = self._transfer(self.source, self.store)
+            self.transfer_id = transfer["object_id"]
+            self.transfer_code = transfer.get("identifier", None)
         self.dispatch_date = time.time()
         self._set_status("in_transit")
         self.save()
@@ -348,7 +357,8 @@ class Pickup(base.BudyBase):
         # tries to retrieve the transport slip of the transfer right away,
         # as Omni issues it (and communicates it to AT) right after the
         # transfer, the tag retrying in case it's not yet issued
-        self._sync_transfer()
+        if self.transfer_id:
+            self._sync_transfer()
 
     @appier.operation(name="Sync Transfer")
     def sync_transfer_s(self):

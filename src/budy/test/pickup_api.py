@@ -43,8 +43,10 @@ from budy import barcode
 class PickupAPITest(unittest.TestCase):
     def setUp(self):
         self.app = budy.BudyApp(level=logging.ERROR)
+        appier.conf_s("PICKUP_TRANSFER", True)
 
     def tearDown(self):
+        appier.conf_r("PICKUP_TRANSFER")
         self.app.unload()
         adapter = appier.get_adapter()
         adapter.drop_db()
@@ -76,6 +78,23 @@ class PickupAPITest(unittest.TestCase):
         self.assertIn(barcode.to_svg(barcode.upca("036000291452")), data)
         self.assertIn(barcode.to_svg(barcode.code128("0202ARG0003")), data)
         self.assertIn("Contents " + appier.legacy.unichr(0xB7) + " 3<", data)
+
+    def test_tag_carried(self):
+        appier.conf_s("PICKUP_TRANSFER", False)
+        pickup = self._create_pickup()
+        pickup.dispatch_s()
+
+        headers = self._login()
+
+        # a pickup carried with no Omni transfer has a tag with the stores
+        # and its order (scanned on arrival), with no transfer nor slip
+        response = self.app.get("/api/pickups/%d/tag" % pickup.id, headers=headers)
+        data = response.data.decode("utf-8")
+
+        self.assertEqual(response.code, 200)
+        self.assertIn("Store pickup", data)
+        self.assertNotIn("Transport Slip", data)
+        self.assertIn(barcode.to_svg(barcode.code128(pickup.order.reference)), data)
 
     def test_tag_reserve(self):
         pickup = self._create_pickup(source=10)

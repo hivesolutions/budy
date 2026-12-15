@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-* Store pickups run by budy, sourcing the items from the stock of the shops, with Omni transfers, printable tags with barcodes, scanning on arrival, hand-over by code, reminders and expiry - [#57](https://github.com/hivesolutions/budy/issues/57)
+* Store pickups run by budy, sourcing the items from the stock of the shops, with optional Omni transfers, printable tags with barcodes, scanning on arrival, hand-over by code, reminders and expiry - [#57](https://github.com/hivesolutions/budy/issues/57)
 
 ### Changed
 
