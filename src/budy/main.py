@@ -49,7 +49,6 @@ class BudyApp(appier.WebApp):
         self.scheduler = bots.Scheduler(self)
         self.import_scheduler = bots.ImportScheduler(self)
         self.omni_api = None
-        self.seeplus_api = None
 
     def start(self):
         appier.WebApp.start(self)
@@ -87,14 +86,6 @@ class BudyApp(appier.WebApp):
             return self.omni_api
         self.omni_api = omni.API()
         return self.omni_api
-
-    def get_seeplus_api(self):
-        import seeplus
-
-        if self.seeplus_api:
-            return self.seeplus_api
-        self.seeplus_api = seeplus.API()
-        return self.seeplus_api
 
     def _version(self):
         return "0.19.0"

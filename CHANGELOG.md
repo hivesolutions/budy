@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-*
+* Store pickup orders no longer imported into Seeplus, whose integration is removed - [#57](https://github.com/hivesolutions/budy/issues/57)
 
 ### Fixed
 

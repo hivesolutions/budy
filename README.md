@@ -85,14 +85,6 @@ Code coverage of at least 75% of the code base should be considered a priority.
 | **PICKUP_WINDOW_DAYS**      | `float` | The number of days a pickup ready at the store waits to be collected before it expires, its items being returned to the source store and its order canceled, to be refunded by hand (defaults to `10`).                                                                             |
 | **PICKUP_REMINDER_DAYS**    | `list`  | The number of days after which the reminder and then the last call of a pickup ready at the store are sent, separated by `;` (defaults to `3;8`).                                                                                                                                   |
 
-### Seeplus
-
-| Name                      | Type  | Description                                                                                   |
-| ------------------------- | ----- | --------------------------------------------------------------------------------------------- |
-| **SEEPLUS_ORIGIN**        | `str` | The origin token to be used in Seeplus integration (defaults to: `63971c5c62bd0a62b956b4f3`). |
-| **SEEPLUS_KEY**           | `str` | If provided offers a way to ensure shared key authentication in Seeplus Webhook update calls. |
-| **SEEPLUS_FULFILMENT_ID** | `int` | The ID of the Store that will be used for the fulfilment of the orders.                       |
-
 ## Admin UI
 
 A React-based admin interface is available under `frontends/admin/` for running the store day to day, starting with the orders that need action and their pages. It's built with the components of the [Colony Print](https://github.com/hivesolutions/colony-print) admin.
