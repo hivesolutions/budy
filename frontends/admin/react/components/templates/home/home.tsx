@@ -3,7 +3,14 @@ import { useNavigate } from "react-router-dom";
 import { cubeOutline } from "ionicons/icons";
 
 import { useAPI } from "../../../hooks";
-import { Address, Order, Product, Store } from "../../../api/budy";
+import {
+    Address,
+    Figures,
+    Order,
+    Product,
+    SalesFigures,
+    Store
+} from "../../../api/budy";
 import { Icon, Link, Status } from "../../atoms";
 import {
     ContentHeader,
@@ -13,15 +20,13 @@ import {
     StatCard
 } from "../../molecules";
 import {
-    OrderFigures,
     OrderTab,
     findOrderTab,
     formatChange,
     formatCount,
     formatDay,
     formatMoney,
-    formatQuantity,
-    orderFigures
+    formatQuantity
 } from "../../../utils";
 import { loadAddresses, orderColumns } from "../orders/orders-list";
 
@@ -38,12 +43,6 @@ export const RECENT_SIZE = 8;
  */
 export const LOW_STOCK_SIZE = 6;
 export const LOW_STOCK = 2;
-
-/**
- * The most paid orders of the last two days loaded for the figures
- * of the last day (and their changes from the day before).
- */
-export const FIGURES_LIMIT = 1000;
 
 /**
  * The length of a day in seconds, the period of the figures.
@@ -89,6 +88,19 @@ const QUEUES: Queue[] = [
 ];
 
 /**
+ * The average total of the orders of a currency, zero when there
+ * were no orders in it.
+ */
+const average = (sales: SalesFigures | null): number =>
+    sales && sales.orders ? sales.total / sales.orders : 0;
+
+/**
+ * The message of an error of a request, as shown to the user.
+ */
+const errorMessage = (err: unknown): string =>
+    err instanceof Error ? err.message : "Request failed";
+
+/**
  * The change of a figure from the day before, colored by its
  * direction, and a dash when it can't be compared.
  */
@@ -112,10 +124,10 @@ export const Home: FC = () => {
     const [orders, setOrders] = useState<Order[]>([]);
     const [addresses, setAddresses] = useState<Map<number, Address>>(new Map());
     const [stores, setStores] = useState<Map<number, Store>>(new Map());
-    const [figures, setFigures] = useState<
-        [OrderFigures, OrderFigures, string | null] | null
-    >(null);
+    const [figures, setFigures] = useState<[Figures, Figures] | null>(null);
     const [products, setProducts] = useState<Product[] | null>(null);
+    const [productsError, setProductsError] = useState<string | null>(null);
+    const [ordersError, setOrdersError] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
@@ -138,21 +150,13 @@ export const Home: FC = () => {
         );
 
         // the figures are the ones of the orders paid in the last day,
-        // compared with the ones paid in the day before it
-        api.listOrders({
-            filters: [
-                "paid:equals:true",
-                `date:gt:${Math.floor(now - 2 * DAY)}`
-            ],
-            limit: FIGURES_LIMIT
-        })
-            .then((paid) =>
-                setFigures([
-                    orderFigures(paid, now, DAY),
-                    orderFigures(paid, now - DAY, DAY),
-                    paid.find((order) => order.currency)?.currency ?? null
-                ])
-            )
+        // compared with the ones paid in the day before it, both summed
+        // by the server (that leaves out the canceled and returned ones)
+        Promise.all([
+            api.figures(now - DAY, now),
+            api.figures(now - 2 * DAY, now - DAY)
+        ])
+            .then(setFigures)
             .catch(() => setFigures(null));
 
         api.listProducts({
@@ -161,10 +165,16 @@ export const Home: FC = () => {
             limit: LOW_STOCK_SIZE
         })
             .then(setProducts)
-            .catch(() => setProducts([]));
+            .catch((err) => {
+                setProducts([]);
+                setProductsError(errorMessage(err));
+            });
 
         Promise.all([
-            api.listOrders({ limit: RECENT_SIZE }).catch(() => []),
+            api.listOrders({ limit: RECENT_SIZE }).catch((err) => {
+                setOrdersError(errorMessage(err));
+                return [];
+            }),
             api.listStores().catch(() => [])
         ]).then(async ([ordersData, storesData]) => {
             const addressesData = await loadAddresses(api, ordersData);
@@ -180,16 +190,27 @@ export const Home: FC = () => {
         [stores, addresses]
     );
 
-    const [current, previous, currency] = figures ?? [null, null, null];
+    // the sales (and their average) are the ones of the currency of
+    // the most orders of the last day, as the sales of different
+    // currencies can't be added, the other currencies being noted
+    const [current, previous] = figures ?? [null, null];
+    const main = current?.sales[0] ?? null;
+    const currency = main?.currency ?? null;
+    const sales = (f: Figures): SalesFigures | null =>
+        f.sales.find((s) => s.currency === currency) ?? null;
+    const others =
+        current && current.sales.length > 1 ? " · main currency" : "";
     const stats: {
         label: string;
-        value: (figures: OrderFigures) => ReactNode;
-        number: (figures: OrderFigures) => number;
+        value: (figures: Figures) => ReactNode;
+        number: (figures: Figures) => number;
+        note?: string;
     }[] = [
         {
             label: "Sales, last 24 h",
-            value: (f) => formatMoney(f.sales, currency),
-            number: (f) => f.sales
+            value: (f) => formatMoney(sales(f)?.total ?? 0, currency),
+            number: (f) => sales(f)?.total ?? 0,
+            note: others
         },
         {
             label: "Orders, last 24 h",
@@ -198,8 +219,9 @@ export const Home: FC = () => {
         },
         {
             label: "Average order, last 24 h",
-            value: (f) => formatMoney(f.average, currency),
-            number: (f) => f.average
+            value: (f) => formatMoney(average(sales(f)), currency),
+            number: (f) => average(sales(f)),
+            note: others
         },
         {
             label: "Units sold, last 24 h",
@@ -224,7 +246,10 @@ export const Home: FC = () => {
                                         current={stat.number(current)}
                                         previous={stat.number(previous)}
                                     />
-                                    <span>vs the day before</span>
+                                    <span>
+                                        vs the day before
+                                        {stat.note}
+                                    </span>
                                 </>
                             ) : undefined
                         }
@@ -332,7 +357,11 @@ export const Home: FC = () => {
                     ]}
                     data={products ?? []}
                     loading={products === null}
-                    emptyMessage="Nothing low on stock"
+                    emptyMessage={
+                        productsError
+                            ? `Couldn't load the products: ${productsError}`
+                            : "Nothing low on stock"
+                    }
                 />
             </div>
             <DataTable
@@ -356,7 +385,11 @@ export const Home: FC = () => {
                 columns={columns}
                 data={orders}
                 loading={loading}
-                emptyMessage="No orders yet"
+                emptyMessage={
+                    ordersError
+                        ? `Couldn't load the orders: ${ordersError}`
+                        : "No orders yet"
+                }
                 onRowClick={(order) => navigate(`/orders/${order.id}`)}
             />
         </div>

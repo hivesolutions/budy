@@ -100,6 +100,18 @@ export interface Order {
     billing_address?: Address | number | null;
 }
 
+export interface SalesFigures {
+    currency: string | null;
+    total: number;
+    orders: number;
+}
+
+export interface Figures {
+    orders: number;
+    units: number;
+    sales: SalesFigures[];
+}
+
 export interface ListOptions {
     filters?: string[];
     query?: string;
@@ -113,6 +125,12 @@ export class BudyAPI {
     baseUrl: string;
     sessionId: string | null;
     username: string | null;
+
+    /**
+     * Called when the session is found to be no longer valid (e.g.
+     * as it expired), so that the user is sent back to the login.
+     */
+    onExpired: (() => void) | null = null;
 
     constructor(options?: {
         baseUrl?: string;
@@ -209,9 +227,29 @@ export class BudyAPI {
         return (await response.json()) as Product[];
     }
 
+    /**
+     * Retrieves the figures of the orders paid in the provided period
+     * (in seconds), its sales being the ones per currency.
+     */
+    async figures(start: number, end: number): Promise<Figures> {
+        const params = new URLSearchParams({
+            start: String(Math.floor(start)),
+            end: String(Math.floor(end))
+        });
+        const response = await this._fetch(`/api/orders/figures?${params}`);
+        return (await response.json()) as Figures;
+    }
+
+    /**
+     * Retrieves every store (with no limit, as the lists of the admin
+     * API otherwise stop at the first ten), sorted by their name.
+     */
     async listStores(): Promise<Store[]> {
         const response = await this._fetch(
-            `/api/admin/models/store?${this._query({ sort: "name:ascending" })}`
+            `/api/admin/models/store?${this._query({
+                sort: "name:ascending",
+                limit: 0
+            })}`
         );
         return (await response.json()) as Store[];
     }
@@ -226,7 +264,7 @@ export class BudyAPI {
      * filters (e.g. "status:equals:paid") being all applied and
      * the query searching the provided field, or the default one
      * of the model (e.g. the reference of an order), without
-     * considering the case.
+     * considering the case, and a limit of zero being no limit.
      */
     _query(options: ListOptions): string {
         const params = new URLSearchParams();
@@ -239,7 +277,9 @@ export class BudyAPI {
             if (options.field) params.set("find_n", options.field);
         }
         if (options.skip) params.set("skip", String(options.skip));
-        if (options.limit) params.set("limit", String(options.limit));
+        if (options.limit !== undefined) {
+            params.set("limit", String(options.limit));
+        }
         if (options.sort) params.set("sort", options.sort);
         return params.toString();
     }
@@ -259,6 +299,9 @@ export class BudyAPI {
             credentials: "include"
         });
         if (!response.ok) {
+            if (response.status === 401 || response.status === 403) {
+                await this._verifySession();
+            }
             const text = await response.text().catch(() => "");
             throw new Error(
                 this._message(text) ||
@@ -266,6 +309,23 @@ export class BudyAPI {
             );
         }
         return response;
+    }
+
+    /**
+     * Verifies if the session is still valid, once a request is refused,
+     * through the account of the session, as a request may be refused
+     * for the permissions of the account (with a valid session), notifying
+     * that the session expired only when the account is refused too.
+     */
+    async _verifySession(): Promise<void> {
+        if (!this.onExpired || !this.sessionId) return;
+        const response = await fetch(`${this.baseUrl}/api/admin/accounts/me`, {
+            headers: { "X-Session-Id": this.sessionId },
+            credentials: "include"
+        }).catch(() => null);
+        if (response && (response.status === 401 || response.status === 403)) {
+            this.onExpired();
+        }
     }
 
     /**

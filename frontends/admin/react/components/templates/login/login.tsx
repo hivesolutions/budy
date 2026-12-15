@@ -8,11 +8,7 @@ import React, {
     useState
 } from "react";
 import { useNavigate } from "react-router-dom";
-import {
-    chevronForwardOutline,
-    eyeOffOutline,
-    eyeOutline
-} from "ionicons/icons";
+import { eyeOffOutline, eyeOutline } from "ionicons/icons";
 
 import { useAPI } from "../../../hooks";
 import { DataContext } from "../../../contexts";
@@ -31,16 +27,11 @@ export const Login: FC = () => {
     const [error, setError] = useState<string | null>(null);
     const [loading, setLoading] = useState(false);
     const [showPassword, setShowPassword] = useState(false);
-    const [showServer, setShowServer] = useState(false);
-    const [baseUrl, setBaseUrl] = useState(
-        localStorage.getItem("baseUrl") ?? ""
-    );
-    const [server, setServer] = useState(api.baseUrl);
     const [healthy, setHealthy] = useState<boolean | null>(null);
 
     // keeps the number of the last health check, so that the one of a
-    // server that is not used anymore (as its address was changed in the
-    // meantime) is ignored once done, instead of replacing the current one
+    // check that is not the last one is ignored once done, instead of
+    // replacing the current one
     const check = useRef(0);
 
     // the health of the server is the one of its (public) ping, so that
@@ -57,19 +48,8 @@ export const Login: FC = () => {
         fetchHealth();
     }, [fetchHealth]);
 
-    // applies the address of the server as the settings do, checking the
-    // health of the new server, the login being sent to it
-    const onSaveBaseUrl = () => {
-        if (api.baseUrl === baseUrl) return;
-        localStorage.setItem("baseUrl", baseUrl);
-        api.baseUrl = baseUrl;
-        setServer(baseUrl);
-        fetchHealth();
-    };
-
     const onSubmit = async (e: FormEvent) => {
         e.preventDefault();
-        onSaveBaseUrl();
         setError(null);
         setLoading(true);
         try {
@@ -122,7 +102,7 @@ export const Login: FC = () => {
                               : "API unreachable"}
                     </span>
                     <span className="login-status-server">
-                        {server || window.location.host}
+                        {window.location.host}
                     </span>
                 </div>
             </section>
@@ -164,45 +144,6 @@ export const Login: FC = () => {
                                 icon={showPassword ? eyeOffOutline : eyeOutline}
                             />
                         </button>
-                    </div>
-                    <div className="login-server">
-                        <button
-                            className="login-server-toggle"
-                            type="button"
-                            onClick={() => setShowServer(!showServer)}
-                            aria-expanded={showServer}
-                            aria-controls="login-server"
-                        >
-                            <Icon
-                                icon={chevronForwardOutline}
-                                size="sm"
-                                style={showServer ? ["login-server-open"] : []}
-                            />
-                            Server
-                            <span className="login-server-value">
-                                {server || window.location.host}
-                            </span>
-                        </button>
-                        {showServer && (
-                            <div
-                                id="login-server"
-                                className="login-server-field"
-                            >
-                                <TextInput
-                                    id="base-url"
-                                    aria-label="Server address"
-                                    placeholder="Leave empty for same origin"
-                                    value={baseUrl}
-                                    onChange={(e) => setBaseUrl(e.target.value)}
-                                    onBlur={onSaveBaseUrl}
-                                    style={["login-server-input"]}
-                                />
-                                <Text variant="small">
-                                    The Budy server to sign in to, the one
-                                    serving this page when empty.
-                                </Text>
-                            </div>
-                        )}
                     </div>
                     <Button type="submit" loading={loading}>
                         Sign in

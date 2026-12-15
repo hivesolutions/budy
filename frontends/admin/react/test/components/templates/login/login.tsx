@@ -61,9 +61,6 @@ describe("LoginTest", () => {
         container.querySelector(".login-status-dot")?.className
     ];
 
-    const openServer = () =>
-        fireEvent.click(screen.getByRole("button", { name: /^Server/ }));
-
     beforeEach(() => {
         location = "";
         setUsername = vi.fn();
@@ -101,7 +98,11 @@ describe("LoginTest", () => {
         expect(document.activeElement).toBe(screen.getByLabelText("Username"));
         expect(container.querySelector(".error-box")).toBe(null);
 
-        // the server is the one serving the page, as no address is set
+        // the server is the one serving the page, as no other server
+        // can be signed in to (its requests would be refused by the
+        // browser), so that no field for its address is shown
+        expect(screen.queryByRole("button", { name: /^Server/ })).toBe(null);
+        expect(screen.queryByLabelText("Server address")).toBe(null);
         expect(status(container)).toEqual([
             "API healthy",
             "login-status-dot login-status-healthy"
@@ -130,80 +131,6 @@ describe("LoginTest", () => {
         ]);
     });
 
-    test("test_health_stale", async () => {
-        // the health of a server whose address was changed meanwhile is
-        // ignored once known, the one of the new server being shown
-        let resolve: (value: unknown) => void = () => {};
-        api.ping = vi
-            .fn()
-            .mockReturnValueOnce(new Promise((r) => (resolve = r)))
-            .mockRejectedValue(new Error("Offline"));
-        const { container } = await renderLogin();
-        openServer();
-        const input = screen.getByLabelText("Server address");
-        fireEvent.change(input, {
-            target: { value: "https://other.example.com" }
-        });
-        await act(async () => {
-            fireEvent.blur(input);
-        });
-        await act(async () => {
-            resolve({ time: 1 });
-        });
-        expect(status(container)).toEqual([
-            "API unreachable",
-            "login-status-dot login-status-unreachable"
-        ]);
-    });
-
-    test("test_save_base_url", async () => {
-        localStorage.setItem("baseUrl", "https://budy.example.com");
-        api.baseUrl = "https://budy.example.com";
-        const { container } = await renderLogin();
-        const toggle = screen.getByRole("button", { name: /^Server/ });
-        expect(toggle.getAttribute("aria-expanded")).toBe("false");
-        expect(toggle.textContent).toBe("Serverhttps://budy.example.com");
-        expect(screen.queryByLabelText("Server address")).toBe(null);
-
-        openServer();
-        expect(toggle.getAttribute("aria-expanded")).toBe("true");
-        expect(toggle.getAttribute("aria-controls")).toBe("login-server");
-        expect(toggle.querySelector("ion-icon")?.getAttribute("class")).toBe(
-            "icon icon-sm login-server-open"
-        );
-        const input = screen.getByLabelText(
-            "Server address"
-        ) as HTMLInputElement;
-        expect(input.value).toBe("https://budy.example.com");
-
-        // the address is applied once left, as in the settings, and the
-        // health of the new server is checked
-        fireEvent.change(input, {
-            target: { value: "https://other.example.com" }
-        });
-        expect(api.baseUrl).toBe("https://budy.example.com");
-        await act(async () => {
-            fireEvent.blur(input);
-        });
-        expect(api.baseUrl).toBe("https://other.example.com");
-        expect(localStorage.getItem("baseUrl")).toBe(
-            "https://other.example.com"
-        );
-        expect(api.ping).toHaveBeenCalledTimes(2);
-        expect(
-            container.querySelector(".login-status-server")?.textContent
-        ).toBe("https://other.example.com");
-
-        // while the same address is not applied (nor checked) again
-        await act(async () => {
-            fireEvent.blur(input);
-        });
-        expect(api.ping).toHaveBeenCalledTimes(2);
-
-        openServer();
-        expect(screen.queryByLabelText("Server address")).toBe(null);
-    });
-
     test("test_login", async () => {
         await renderLogin();
         await submit("admin", "secret");
@@ -213,29 +140,10 @@ describe("LoginTest", () => {
         expect(setUsername).toHaveBeenCalledWith("admin");
         expect(location).toBe("/");
 
-        // without a change of the server, its address is not set
+        // the address of a server is never set, as it's the one serving
+        // the page, nor is the health of the server checked once more
         expect(localStorage.getItem("baseUrl")).toBe(null);
         expect(api.ping).toHaveBeenCalledTimes(1);
-    });
-
-    test("test_login_base_url", async () => {
-        // the address typed and not yet applied is applied on the sign
-        // in, so that the login is sent to that server
-        api.login = vi.fn().mockImplementation(async () => {
-            expect(api.baseUrl).toBe("https://other.example.com");
-            return { session_id: "sid", username: "admin" };
-        });
-        await renderLogin();
-        openServer();
-        fireEvent.change(screen.getByLabelText("Server address"), {
-            target: { value: "https://other.example.com" }
-        });
-        await submit("admin", "secret");
-        expect(api.login).toHaveBeenCalledTimes(1);
-        expect(localStorage.getItem("baseUrl")).toBe(
-            "https://other.example.com"
-        );
-        expect(location).toBe("/");
     });
 
     test("test_login_error", async () => {

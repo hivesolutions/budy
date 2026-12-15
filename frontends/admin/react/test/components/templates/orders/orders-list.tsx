@@ -22,11 +22,13 @@ const NOW = new Date(2026, 9, 15, 14, 33, 12).getTime() / 1000;
 
 let search = "";
 let pathname = "";
+let state: unknown = null;
 
 const MockLocation: FC = () => {
     const location = useLocation();
     search = location.search;
     pathname = location.pathname;
+    state = location.state;
     return null;
 };
 
@@ -89,6 +91,7 @@ describe("OrdersListTest", () => {
         vi.setSystemTime(NOW * 1000);
         search = "";
         pathname = "";
+        state = null;
         api = {
             listOrders: vi.fn().mockResolvedValue([
                 mockOrder({
@@ -97,7 +100,8 @@ describe("OrdersListTest", () => {
                     status: "sent",
                     store: 1,
                     quantity: 3,
-                    shipping_address: 5,
+                    shipping_address: 6,
+                    billing_address: 5,
                     payment_data: { engine: "easypay_v2", type: "multibanco" },
                     meta: { omni_timestamp: NOW - 2 * 3600 }
                 }),
@@ -120,11 +124,10 @@ describe("OrdersListTest", () => {
             listStores: vi
                 .fn()
                 .mockResolvedValue([{ id: 1, name: "Loja Norte" }]),
-            listAddresses: vi
-                .fn()
-                .mockResolvedValue([
-                    { id: 5, first_name: "Ana", last_name: "Silva" }
-                ])
+            listAddresses: vi.fn().mockResolvedValue([
+                { id: 5, first_name: "Ana", last_name: "Silva" },
+                { id: 6, first_name: "Loja", last_name: "Norte" }
+            ])
         } as unknown as BudyAPI;
     });
 
@@ -179,10 +182,11 @@ describe("OrdersListTest", () => {
         ]);
         const [first, second] = rows(container);
 
-        // the customers are named by their addresses, loaded at once,
-        // or by their email when they have no name
+        // the customers are named by their addresses, loaded at once, the
+        // shipping address of a pickup order (a copy of the one of its
+        // store) left out, or by their email when they have no name
         expect(api.listAddresses).toHaveBeenCalledTimes(1);
-        expect(api.listAddresses).toHaveBeenCalledWith([5]);
+        expect(api.listAddresses).toHaveBeenCalledWith([6, 5]);
         expect(cells(first)).toEqual([
             "BD-000002",
             "15 Oct, 14:32",
@@ -231,11 +235,26 @@ describe("OrdersListTest", () => {
     });
 
     test("test_row_click", async () => {
-        const { container } = await renderList();
+        // the order is opened with the list it was opened from (with its
+        // filters), so that its page goes back to it
+        const { container } = await renderList("/orders?tab=unpaid");
         await act(async () => {
             fireEvent.click(rows(container)[1].querySelector("td + td")!);
         });
         expect(pathname).toBe("/orders/1");
+        expect(state).toEqual({ list: "/orders?tab=unpaid" });
+    });
+
+    test("test_link", async () => {
+        await renderList("/orders?query=BD");
+        await act(async () => {
+            vi.advanceTimersByTime(SEARCH_DELAY);
+        });
+        await act(async () => {
+            fireEvent.click(screen.getByRole("link", { name: "BD-000002" }));
+        });
+        expect(pathname).toBe("/orders/2");
+        expect(state).toEqual({ list: "/orders?query=BD" });
     });
 
     test("test_render_tabs", async () => {
@@ -284,11 +303,42 @@ describe("OrdersListTest", () => {
     });
 
     test("test_render_empty", async () => {
-        api.listOrders = vi.fn().mockRejectedValue(new Error("Offline"));
+        api.listOrders = vi.fn().mockResolvedValue([]);
         const { container } = await renderList();
         expect(screen.getByText("Nothing matches these filters")).toBeTruthy();
+        expect(container.querySelector(".error-box")).toBe(null);
         expect(footer(container)).toBe("0 of 21 / 1");
         expect(api.listAddresses).toHaveBeenCalledWith([]);
+    });
+
+    test("test_render_failure", async () => {
+        // the orders that can't be listed are told so, instead of being
+        // shown as a list with no orders (e.g. as nothing is to ship)
+        api.listOrders = vi.fn().mockRejectedValue(new Error("Offline"));
+        const { container } = await renderList();
+        expect(container.querySelector(".error-box")?.textContent).toBe(
+            "Couldn't load the orders: Offline"
+        );
+        expect(rows(container)[0].textContent).toBe(
+            "Nothing matches these filters"
+        );
+    });
+
+    test("test_render_total", async () => {
+        // the total of the orders of a tab with no search is the count of
+        // the tab, not counted once more, as the one of a search is
+        await renderList("/orders?tab=ship");
+        expect(api.countOrders).toHaveBeenCalledTimes(9);
+        await filter("BD-00001");
+        await act(async () => {
+            vi.advanceTimersByTime(SEARCH_DELAY);
+        });
+        expect(api.countOrders).toHaveBeenCalledTimes(10);
+        expect(api.countOrders).toHaveBeenLastCalledWith({
+            filters: ["status:equals:invoiced", "store:is_null"],
+            query: "BD-00001",
+            field: undefined
+        });
     });
 
     test("test_tab", async () => {
@@ -296,11 +346,22 @@ describe("OrdersListTest", () => {
         expect(screen.getByRole("button", { name: "To ship1" }).className).toBe(
             "filter-tabs-tab filter-tabs-tab-active"
         );
-        expect(api.listOrders).toHaveBeenLastCalledWith({
+        expect(api.listOrders).toHaveBeenCalledWith({
             filters: ["status:equals:invoiced", "store:is_null"],
             query: "",
             field: undefined,
             skip: PAGE_SIZE,
+            limit: PAGE_SIZE
+        });
+
+        // a page past the last one (the tab having a single page) is
+        // replaced by the last one, once the total is known
+        expect(search).toBe("?tab=ship");
+        expect(api.listOrders).toHaveBeenLastCalledWith({
+            filters: ["status:equals:invoiced", "store:is_null"],
+            query: "",
+            field: undefined,
+            skip: 0,
             limit: PAGE_SIZE
         });
 
@@ -340,6 +401,9 @@ describe("OrdersListTest", () => {
     });
 
     test("test_filter", async () => {
+        api.countOrders = vi
+            .fn()
+            .mockImplementation(async (options) => (options.query ? 1 : 100));
         const { container } = await renderList("/orders?tab=invoice&page=3");
         expect(api.listOrders).toHaveBeenCalledTimes(1);
 
@@ -371,6 +435,46 @@ describe("OrdersListTest", () => {
         await filter("");
         expect(search).toBe("?tab=invoice");
         expect(api.listOrders).toHaveBeenCalledTimes(3);
+    });
+
+    test("test_filter_trim", async () => {
+        // the search is run without the spaces around it (e.g. of a
+        // pasted reference or email), as typed in the field
+        await renderList();
+        await filter("  BD-00001 ");
+        await act(async () => {
+            vi.advanceTimersByTime(SEARCH_DELAY);
+        });
+        expect(
+            (
+                screen.getByRole("searchbox", {
+                    name: "Filter orders"
+                }) as HTMLInputElement
+            ).value
+        ).toBe("  BD-00001 ");
+        expect(api.listOrders).toHaveBeenLastCalledWith(
+            expect.objectContaining({ query: "BD-00001", field: undefined })
+        );
+
+        await filter(" ana@example.com ");
+        await act(async () => {
+            vi.advanceTimersByTime(SEARCH_DELAY);
+        });
+        expect(api.listOrders).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                query: "ana@example.com",
+                field: "email"
+            })
+        );
+
+        // a search of spaces only is no search, listing the orders at once
+        const calls = (api.listOrders as ReturnType<typeof vi.fn>).mock.calls
+            .length;
+        await filter("   ");
+        expect(api.listOrders).toHaveBeenCalledTimes(calls + 1);
+        expect(api.listOrders).toHaveBeenLastCalledWith(
+            expect.objectContaining({ query: "" })
+        );
     });
 
     test("test_filter_field", async () => {

@@ -96,6 +96,28 @@ describe("AppTest", () => {
         expect(screen.queryByRole("navigation", { name: "Main" })).toBe(null);
     });
 
+    test("test_render_expired", async () => {
+        // a session that is no longer valid (e.g. as it expired) sends
+        // the user back to the login, once a request finds it refused
+        fetch.mockImplementation(async (url: string) => {
+            const path = new URL(url, "http://localhost").pathname;
+            if (path === "/api/admin/ping") {
+                return new Response(JSON.stringify({ time: NOW }), {
+                    status: 200
+                });
+            }
+            return new Response(
+                JSON.stringify({ message: "User not authenticated" }),
+                { status: 403 }
+            );
+        });
+        await renderApp("/orders");
+        expect(calls("/api/admin/accounts/me")).toBeGreaterThan(0);
+        expect(window.location.pathname).toBe("/login");
+        expect(localStorage.getItem("sessionId")).toBe(null);
+        expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy();
+    });
+
     test("test_render_unknown", async () => {
         await renderApp("/unknown");
         expect(window.location.pathname).toBe("/");

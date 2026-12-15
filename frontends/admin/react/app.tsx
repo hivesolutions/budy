@@ -10,6 +10,7 @@ import {
 import { BudyAPI } from "./api/budy";
 import { APIContext, DataContext } from "./contexts";
 import { TopBar, SideBar, Content, ProtectedRoute } from "./components/molecules";
+import { useAPI, useLogout } from "./hooks";
 import { Login } from "./components/templates/login/login";
 import { Home } from "./components/templates/home/home";
 import { OrdersList } from "./components/templates/orders/orders-list";
@@ -21,7 +22,6 @@ export const App: FC = () => {
     const [api] = useState<BudyAPI>(
         () =>
             new BudyAPI({
-                baseUrl: localStorage.getItem("baseUrl") ?? "",
                 sessionId: localStorage.getItem("sessionId"),
                 username: localStorage.getItem("username")
             })
@@ -78,6 +78,18 @@ const Layout: FC = () => {
     useEffect(() => {
         setSidebarOpen(false);
     }, [location.pathname]);
+
+    // logs out (back to the login) once a request finds the session
+    // to be no longer valid (e.g. as it expired), instead of showing
+    // the pages with none of their data
+    const api = useAPI();
+    const logout = useLogout();
+    useEffect(() => {
+        api.onExpired = () => logout();
+        return () => {
+            api.onExpired = null;
+        };
+    }, [api, logout]);
 
     return (
         <div className="layout">

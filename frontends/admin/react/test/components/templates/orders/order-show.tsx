@@ -1,4 +1,4 @@
-import React, { FC } from "react";
+import React, { FC, useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
     act,
@@ -7,7 +7,14 @@ import {
     render,
     screen
 } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import {
+    MemoryRouter,
+    NavigateFunction,
+    Route,
+    Routes,
+    useLocation,
+    useNavigate
+} from "react-router-dom";
 
 import { BudyAPI, Order } from "../../../../api/budy";
 import { APIContext } from "../../../../contexts";
@@ -20,9 +27,21 @@ import {
 const NOW = new Date(2026, 9, 15, 14, 33, 12).getTime() / 1000;
 
 let location = "";
+let search = "";
+let navigate: NavigateFunction = () => {};
 
 const MockLocation: FC = () => {
-    location = useLocation().pathname;
+    const current = useLocation();
+    location = current.pathname;
+    search = current.search;
+    return null;
+};
+
+const MockNavigate: FC = () => {
+    const _navigate = useNavigate();
+    useEffect(() => {
+        navigate = _navigate;
+    }, [_navigate]);
     return null;
 };
 
@@ -91,10 +110,13 @@ const mockOrder = (values: Partial<Order>): Order =>
 describe("OrderShowTest", () => {
     let api: BudyAPI;
 
-    const renderShow = async (path = "/orders/12") => {
+    const renderShow = async (
+        path: string | { pathname: string; state: unknown } = "/orders/12"
+    ) => {
         const result = render(
             <APIContext.Provider value={api}>
                 <MemoryRouter initialEntries={[path]}>
+                    <MockNavigate />
                     <Routes>
                         <Route path="/orders/:id" element={<OrderShow />} />
                         <Route path="/orders" element={<MockLocation />} />
@@ -127,7 +149,13 @@ describe("OrderShowTest", () => {
         api = {
             baseUrl: "",
             getOrder: vi.fn().mockResolvedValue(mockOrder({})),
-            countOrders: vi.fn().mockResolvedValue(1)
+            listOrders: vi
+                .fn()
+                .mockImplementation(async (options) =>
+                    options.filters[0].startsWith("id:lt:")
+                        ? [{ id: 11 }]
+                        : [{ id: 13 }]
+                )
         } as unknown as BudyAPI;
     });
 
@@ -222,13 +250,17 @@ describe("OrderShowTest", () => {
             screen.getByText("15 Oct, 13:34 · Ana Silva · 33.00")
         ).toBeTruthy();
 
-        // the previous and next orders are linked when they exist, and
-        // the report of the order is opened in a page of its own
-        expect(api.countOrders).toHaveBeenCalledWith({
-            filters: ["id:equals:11"]
+        // the previous and next orders are the closest older and newer
+        // ones, and the report of the order is opened in a page of its own
+        expect(api.listOrders).toHaveBeenCalledWith({
+            filters: ["id:lt:12"],
+            sort: "id:descending",
+            limit: 1
         });
-        expect(api.countOrders).toHaveBeenCalledWith({
-            filters: ["id:equals:13"]
+        expect(api.listOrders).toHaveBeenCalledWith({
+            filters: ["id:gt:12"],
+            sort: "id:ascending",
+            limit: 1
         });
         expect(
             screen
@@ -309,16 +341,36 @@ describe("OrderShowTest", () => {
     });
 
     test("test_render_pickup", async () => {
-        // the orders with a store are picked up at it, with no
-        // shipping address nor shipping costs
+        // the orders with a store are picked up at it, with no shipping
+        // address (a copy of the one of the store) nor shipping costs,
+        // their customer and billing address being the billing ones
         api.getOrder = vi.fn().mockResolvedValue(
             mockOrder({
                 status: "sent",
                 shipping_cost: 0,
-                store: { id: 1, name: "Loja Norte" }
+                store: { id: 1, name: "Loja Norte" },
+                shipping_address: {
+                    id: 2,
+                    first_name: "Loja",
+                    last_name: "Norte",
+                    city: "Porto"
+                },
+                billing_address: {
+                    id: 3,
+                    first_name: "Ana",
+                    last_name: "Silva",
+                    city: "Lisboa"
+                }
             })
         );
         const { container } = await renderShow();
+        expect(
+            screen.getByText("15 Oct, 13:34 · Ana Silva · 33.00")
+        ).toBeTruthy();
+        expect(section(container, "Contact")).toBe(
+            "Ana Silvaana@example.comAccount ana"
+        );
+        expect(section(container, "Billing address")).toBe("Ana SilvaLisboa");
         expect(
             screen.getByRole("heading", { name: "Ready for pickup" })
         ).toBeTruthy();
@@ -435,12 +487,61 @@ describe("OrderShowTest", () => {
         expect(section(container, "Billing address")).toBe("-");
     });
 
+    test("test_render_pickup_billing", async () => {
+        // a pickup order whose billing address is its shipping one (the
+        // copy of the address of the store) shows it, as its shipping
+        // address is not shown (instead of "Same as shipping")
+        api.getOrder = vi.fn().mockResolvedValue(
+            mockOrder({
+                store: { id: 1, name: "Loja Norte" },
+                shipping_address: { id: 2, first_name: "Loja", city: "Porto" },
+                billing_address: 2
+            })
+        );
+        const { container } = await renderShow();
+        expect(section(container, "Billing address")).toBe("-");
+        cleanup();
+
+        api.getOrder = vi.fn().mockResolvedValue(
+            mockOrder({
+                store: { id: 1, name: "Loja Norte" },
+                shipping_address: { id: 2, first_name: "Loja", city: "Porto" },
+                billing_address: { id: 2, first_name: "Loja", city: "Porto" }
+            })
+        );
+        const result = await renderShow();
+        expect(section(result.container, "Billing address")).toBe("LojaPorto");
+    });
+
     test("test_render_neighbours", async () => {
+        // the closest orders are linked, even when the adjacent ids were
+        // deleted (e.g. by the garbage collection of the unpaid orders)
+        api.listOrders = vi
+            .fn()
+            .mockImplementation(async (options) =>
+                options.filters[0].startsWith("id:lt:")
+                    ? [{ id: 9 }]
+                    : [{ id: 20 }]
+            );
+        await renderShow();
+        expect(
+            screen
+                .getByRole("link", { name: "Previous order" })
+                .getAttribute("href")
+        ).toBe("/orders/9");
+        expect(
+            screen
+                .getByRole("link", { name: "Next order" })
+                .getAttribute("href")
+        ).toBe("/orders/20");
+    });
+
+    test("test_render_neighbours_missing", async () => {
         // an order with no previous (or next) order doesn't link to it,
         // as when it can't be found out (e.g. as the request failed)
-        api.countOrders = vi
+        api.listOrders = vi
             .fn()
-            .mockResolvedValueOnce(0)
+            .mockResolvedValueOnce([])
             .mockRejectedValueOnce(new Error("Forbidden"));
         const { container } = await renderShow();
         expect(screen.queryByRole("link", { name: "Previous order" })).toBe(
@@ -505,11 +606,63 @@ describe("OrderShowTest", () => {
         expect(screen.getByText("Order not found")).toBeTruthy();
     });
 
+    test("test_stale", async () => {
+        // the order of a navigation that is gone is ignored once it's
+        // retrieved, instead of replacing the one of the current address,
+        // the previous order not being shown while the next one loads
+        let resolve: (value: Order) => void = () => {};
+        api.getOrder = vi
+            .fn()
+            .mockImplementation(async (id: string) =>
+                id === "13"
+                    ? new Promise((r) => (resolve = r))
+                    : mockOrder({ id: Number(id), reference: `BD-0000${id}` })
+            );
+        const { container } = await renderShow();
+        expect(screen.getByRole("heading", { name: "BD-000012" })).toBeTruthy();
+
+        await act(async () => {
+            navigate("/orders/13");
+        });
+        expect(screen.queryByRole("heading", { name: "BD-000012" })).toBe(null);
+        expect(screen.getByRole("heading", { name: "Order" })).toBeTruthy();
+        expect(container.querySelector(".detail-grid-loading")).toBeTruthy();
+
+        await act(async () => {
+            navigate("/orders/14");
+        });
+        expect(screen.getByRole("heading", { name: "BD-000014" })).toBeTruthy();
+
+        await act(async () => {
+            resolve(mockOrder({ id: 13, reference: "BD-000013" }));
+        });
+        expect(screen.getByRole("heading", { name: "BD-000014" })).toBeTruthy();
+        expect(screen.queryByRole("heading", { name: "BD-000013" })).toBe(null);
+    });
+
     test("test_back", async () => {
         await renderShow();
         await act(async () => {
             fireEvent.click(screen.getByRole("link", { name: "Orders" }));
         });
         expect(location).toBe("/orders");
+    });
+
+    test("test_back_list", async () => {
+        // an order opened from a list goes back to it, with its filters,
+        // also once its previous or next order is opened
+        await renderShow({
+            pathname: "/orders/12",
+            state: { list: "/orders?tab=unpaid&page=2" }
+        });
+        await act(async () => {
+            fireEvent.click(screen.getByRole("link", { name: "Next order" }));
+        });
+        expect(api.getOrder).toHaveBeenLastCalledWith("13");
+        await act(async () => {
+            fireEvent.click(screen.getByRole("link", { name: "Orders" }));
+        });
+        expect(location).toBe("/orders");
+        expect(search).toBe("?tab=unpaid&page=2");
     });
 });

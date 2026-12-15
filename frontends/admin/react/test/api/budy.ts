@@ -300,7 +300,26 @@ describe("BudyAPITest", () => {
         );
     });
 
+    test("test_figures", async () => {
+        const figures = {
+            orders: 2,
+            units: 3,
+            sales: [{ currency: "EUR", total: 50, orders: 2 }]
+        };
+        fetch.mockResolvedValue(
+            new Response(JSON.stringify(figures), { status: 200 })
+        );
+        expect(await api.figures(1000.7, 87400.2)).toEqual(figures);
+        const [url, options] = fetch.mock.calls[0];
+        expect(url).toBe(
+            "https://budy.example.com/api/orders/figures?start=1000&end=87400"
+        );
+        expect(options.headers["X-Session-Id"]).toBe("sid");
+    });
+
     test("test_list_stores", async () => {
+        // every store is listed, with no limit, as the lists of the
+        // admin API otherwise stop at the first ten
         const stores = [{ id: 1, name: "Loja Norte" }];
         fetch.mockResolvedValue(
             new Response(JSON.stringify(stores), { status: 200 })
@@ -308,7 +327,7 @@ describe("BudyAPITest", () => {
         expect(await api.listStores()).toEqual(stores);
         const [url] = fetch.mock.calls[0];
         expect(url).toBe(
-            "https://budy.example.com/api/admin/models/store?sort=name%3Aascending"
+            "https://budy.example.com/api/admin/models/store?limit=0&sort=name%3Aascending"
         );
     });
 
@@ -319,5 +338,75 @@ describe("BudyAPITest", () => {
         expect(await api.ping()).toEqual({ time: 100 });
         const [url] = fetch.mock.calls[0];
         expect(url).toBe("https://budy.example.com/api/admin/ping");
+    });
+    test("test_fetch_expired", async () => {
+        // a refused request verifies the session through its account,
+        // telling that it expired when the account is refused too
+        const onExpired = vi.fn();
+        api.onExpired = onExpired;
+        fetch.mockImplementation(
+            async () =>
+                new Response(
+                    JSON.stringify({ message: "User not authenticated" }),
+                    { status: 403 }
+                )
+        );
+        await expect(api.listOrders()).rejects.toThrow(
+            /^User not authenticated$/
+        );
+        expect(fetch.mock.calls[1][0]).toBe(
+            "https://budy.example.com/api/admin/accounts/me"
+        );
+        expect(fetch.mock.calls[1][1].headers["X-Session-Id"]).toBe("sid");
+        expect(onExpired).toHaveBeenCalledTimes(1);
+    });
+
+    test("test_fetch_forbidden", async () => {
+        // a request refused for the permissions of the account (with a
+        // valid session) doesn't tell that the session expired
+        const onExpired = vi.fn();
+        api.onExpired = onExpired;
+        fetch
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({ message: "Not enough permissions" }),
+                    { status: 403 }
+                )
+            )
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ username: "admin" }), {
+                    status: 200
+                })
+            );
+        await expect(api.listStores()).rejects.toThrow(
+            /^Not enough permissions$/
+        );
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(onExpired).not.toHaveBeenCalled();
+
+        // as doesn't a server that can't be reached to verify it
+        fetch
+            .mockResolvedValueOnce(new Response("", { status: 401 }))
+            .mockRejectedValueOnce(new Error("Offline"));
+        await expect(api.listStores()).rejects.toThrow(
+            "Request failed with status 401"
+        );
+        expect(onExpired).not.toHaveBeenCalled();
+    });
+
+    test("test_fetch_expired_missing", async () => {
+        // without a handler (e.g. in the login), or without a session,
+        // the session isn't verified, as there's nothing to tell
+        fetch.mockImplementation(
+            async () => new Response("Forbidden", { status: 403 })
+        );
+        await expect(api.listOrders()).rejects.toThrow(/^Forbidden$/);
+        expect(fetch).toHaveBeenCalledTimes(1);
+
+        api.onExpired = vi.fn();
+        api.sessionId = null;
+        await expect(api.listOrders()).rejects.toThrow(/^Forbidden$/);
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(api.onExpired).not.toHaveBeenCalled();
     });
 });

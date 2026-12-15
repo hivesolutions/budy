@@ -1,5 +1,12 @@
-import React, { FC, ReactNode, useCallback, useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
+import React, {
+    FC,
+    ReactNode,
+    useCallback,
+    useEffect,
+    useRef,
+    useState
+} from "react";
+import { useLocation, useParams } from "react-router-dom";
 import {
     arrowBackOutline,
     chevronBackOutline,
@@ -17,9 +24,9 @@ import {
     ErrorBox,
     Panel,
     PanelHeader,
-    Timeline
+    Timeline,
+    TimelineEvent
 } from "../../molecules";
-import { TimelineEvent } from "../../molecules";
 import {
     formatDate,
     formatMoney,
@@ -151,36 +158,59 @@ const SummaryRow: FC<{
 export const OrderShow: FC = () => {
     const api = useAPI();
     const { id } = useParams<{ id: string }>();
+    const location = useLocation();
     const [order, setOrder] = useState<Order | null>(null);
-    const [neighbours, setNeighbours] = useState<[boolean, boolean]>([
-        false,
-        false
-    ]);
+    const [neighbours, setNeighbours] = useState<
+        [number | null, number | null]
+    >([null, null]);
     const [error, setError] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
 
+    // the list (with its filters) the order was opened from, if any,
+    // the one its page goes back to, kept by its previous and next
+    const list = (location.state as { list?: string } | null)?.list;
+    const state = list === undefined ? undefined : { list: list };
+
+    // keeps the number of the last fetch of the order, so that the order
+    // of a fetch that is not the last one (as the order was changed in the
+    // meantime, e.g. by going to the next one) is ignored once retrieved
+    const fetch = useRef(0);
+
     const fetchOrder = useCallback(async () => {
         if (!id) return;
+        const current = ++fetch.current;
+        setOrder(null);
         setLoading(true);
         setError(null);
         try {
             const data = await api.getOrder(id);
-            setOrder(data);
 
-            // the previous (older) and next (newer) orders are only
-            // linked when they exist, as an order may be deleted
-            const counts = await Promise.all(
-                [data.id - 1, data.id + 1].map((neighbour) =>
-                    api
-                        .countOrders({ filters: [`id:equals:${neighbour}`] })
-                        .catch(() => 0)
-                )
-            );
-            setNeighbours([counts[0] > 0, counts[1] > 0]);
+            // the previous (older) and next (newer) orders are the
+            // closest ones that exist, as orders may be deleted (e.g.
+            // the unpaid ones, by their garbage collection)
+            const [previous, next] = await Promise.all([
+                api
+                    .listOrders({
+                        filters: [`id:lt:${data.id}`],
+                        sort: "id:descending",
+                        limit: 1
+                    })
+                    .catch(() => []),
+                api
+                    .listOrders({
+                        filters: [`id:gt:${data.id}`],
+                        sort: "id:ascending",
+                        limit: 1
+                    })
+                    .catch(() => [])
+            ]);
+            if (fetch.current !== current) return;
+            setOrder(data);
+            setNeighbours([previous[0]?.id ?? null, next[0]?.id ?? null]);
+            setLoading(false);
         } catch (err) {
-            setOrder(null);
+            if (fetch.current !== current) return;
             setError(err instanceof Error ? err.message : "Order not found");
-        } finally {
             setLoading(false);
         }
     }, [api, id]);
@@ -190,7 +220,7 @@ export const OrderShow: FC = () => {
     }, [fetchOrder]);
 
     const back = (
-        <Link to="/orders" style={["order-show-back"]}>
+        <Link to={list ?? "/orders"} style={["order-show-back"]}>
             <Icon icon={arrowBackOutline} size="sm" />
             Orders
         </Link>
@@ -278,7 +308,8 @@ export const OrderShow: FC = () => {
                     <>
                         {neighbours[0] ? (
                             <Link
-                                to={`/orders/${order.id - 1}`}
+                                to={`/orders/${neighbours[0]}`}
+                                state={state}
                                 style={[
                                     "button",
                                     "button-secondary",
@@ -300,7 +331,8 @@ export const OrderShow: FC = () => {
                         )}
                         {neighbours[1] ? (
                             <Link
-                                to={`/orders/${order.id + 1}`}
+                                to={`/orders/${neighbours[1]}`}
+                                state={state}
                                 style={[
                                     "button",
                                     "button-secondary",
@@ -535,7 +567,7 @@ export const OrderShow: FC = () => {
                             </SideSection>
                         )}
                         <SideSection title="Billing address">
-                            {billingId && billingId === shippingId ? (
+                            {!store && billingId && billingId === shippingId ? (
                                 <span className="order-show-muted">
                                     Same as shipping
                                 </span>

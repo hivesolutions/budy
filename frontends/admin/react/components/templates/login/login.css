@@ -134,60 +134,6 @@
     color: var(--color-gray-900);
 }
 
-.login-server {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-}
-
-.login-server-toggle {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    min-height: 32px;
-    padding: 0;
-    border: none;
-    background: none;
-    font-family: var(--font-family);
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--color-gray-600);
-    text-align: left;
-    cursor: pointer;
-}
-
-.login-server-toggle .icon {
-    transition: transform 0.15s ease;
-}
-
-.login-server-open {
-    transform: rotate(90deg);
-}
-
-.login-server-value {
-    min-width: 0;
-    margin-left: auto;
-    font-family: var(--font-family-mono);
-    font-size: 12px;
-    font-weight: 400;
-    color: var(--color-gray-500);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.login-server-field {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-}
-
-.login-server-input {
-    font-family: var(--font-family-mono);
-    font-size: 12px;
-}
-
 @media (max-width: 768px) {
     .login-hero {
         gap: 24px;

@@ -118,8 +118,10 @@ export const formatOrderStatus = (status: string): [string, Variant] =>
     ORDER_STATUS.get(status) ?? [status.replace(/_/g, " "), "default"];
 
 /**
- * Retrieves the payment state of an order, refunded when a paid
- * order is canceled or returned.
+ * Retrieves the payment state of an order, a paid order being
+ * shown as paid whatever its fulfilment, as budy doesn't refund
+ * the payment of a canceled or returned order (its fulfilment
+ * being the one saying that it was canceled or returned).
  */
 export const orderPayment = (order: Order): [string, Variant] => {
     if (!order.paid) {
@@ -127,9 +129,6 @@ export const orderPayment = (order: Order): [string, Variant] => {
             return ["Waiting payment", "warning"];
         }
         return ["Not paid", "default"];
-    }
-    if (["canceled", "returned"].includes(order.status)) {
-        return ["Refunded", "error"];
     }
     return ["Paid", "success"];
 };
@@ -197,12 +196,17 @@ export const formatName = (
  * shipping (or billing) address, loaded in the order or among the
  * provided addresses (by their identifier), or of its account, null
  * when none of them has a name (e.g. a guest order with no address).
+ * The shipping address of a store pickup order is a copy of the one
+ * of the store, so only its billing address names its customer.
  */
 export const orderCustomer = (
     order: Order,
     addresses?: Map<number, Address>
 ): string | null => {
-    for (const reference of [order.shipping_address, order.billing_address]) {
+    const references = order.store
+        ? [order.billing_address]
+        : [order.shipping_address, order.billing_address];
+    for (const reference of references) {
         const address =
             reference && typeof reference === "object"
                 ? reference
@@ -289,7 +293,7 @@ export const formatMoney = (
     if (amount === undefined || amount === null) return "-";
     if (currency) {
         try {
-            return new Intl.NumberFormat(undefined, {
+            return new Intl.NumberFormat("en-GB", {
                 style: "currency",
                 currency: currency
             }).format(amount);
@@ -299,40 +303,6 @@ export const formatMoney = (
         }
     }
     return amount.toFixed(2);
-};
-
-export interface OrderFigures {
-    sales: number;
-    orders: number;
-    average: number;
-    units: number;
-}
-
-/**
- * Sums the figures of the provided (paid) orders that were paid in
- * the period of the provided length (in seconds) ending at the
- * provided moment: their sales, their number, the average of their
- * totals and the units they sold.
- */
-export const orderFigures = (
-    orders: Order[],
-    end: number,
-    length: number
-): OrderFigures => {
-    const period = orders.filter(
-        (order) =>
-            order.date !== undefined &&
-            order.date !== null &&
-            order.date > end - length &&
-            order.date <= end
-    );
-    const sales = period.reduce((total, order) => total + order.total, 0);
-    return {
-        sales: sales,
-        orders: period.length,
-        average: period.length ? sales / period.length : 0,
-        units: period.reduce((total, order) => total + (order.quantity ?? 0), 0)
-    };
 };
 
 /**

@@ -9,10 +9,9 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
-import { BudyAPI, Order } from "../../../../api/budy";
+import { BudyAPI, Figures, Order } from "../../../../api/budy";
 import { APIContext } from "../../../../contexts";
 import {
-    FIGURES_LIMIT,
     Home,
     LOW_STOCK_SIZE,
     RECENT_SIZE
@@ -59,16 +58,12 @@ describe("HomeTest", () => {
             (card) => card.textContent
         );
 
-    const paid = (values: Partial<Order>): Order =>
-        ({
-            status: "paid",
-            paid: true,
-            created: NOW - 3600,
-            currency: "EUR",
-            quantity: 1,
-            total: 10,
-            ...values
-        }) as Order;
+    const mockFigures = (current: Figures, previous: Figures) =>
+        vi
+            .fn()
+            .mockImplementation(async (_start: number, end: number) =>
+                end > NOW - DAY ? current : previous
+            );
 
     beforeEach(() => {
         vi.useFakeTimers({ toFake: ["Date"] });
@@ -80,31 +75,31 @@ describe("HomeTest", () => {
                 .mockImplementation(async (options) =>
                     options.filters.includes("status:equals:paid") ? 4 : 0
                 ),
-            listOrders: vi.fn().mockImplementation(async (options) =>
-                options.filters
-                    ? [
-                          paid({
-                              id: 3,
-                              date: NOW - 60,
-                              total: 30,
-                              quantity: 2
-                          }),
-                          paid({ id: 4, date: NOW - 7200, total: 20 }),
-                          paid({ id: 1, date: NOW - DAY - 60, total: 40 })
-                      ]
-                    : [
-                          {
-                              id: 2,
-                              reference: "BD-000002",
-                              status: "paid",
-                              paid: true,
-                              created: NOW - 60,
-                              total: 10,
-                              store: 1,
-                              shipping_address: 5
-                          } as Order
-                      ]
+            figures: mockFigures(
+                {
+                    orders: 2,
+                    units: 3,
+                    sales: [{ currency: "EUR", total: 50, orders: 2 }]
+                },
+                {
+                    orders: 1,
+                    units: 1,
+                    sales: [{ currency: "EUR", total: 40, orders: 1 }]
+                }
             ),
+            listOrders: vi.fn().mockResolvedValue([
+                {
+                    id: 2,
+                    reference: "BD-000002",
+                    status: "paid",
+                    paid: true,
+                    created: NOW - 60,
+                    total: 10,
+                    store: 1,
+                    shipping_address: 6,
+                    billing_address: 5
+                } as Order
+            ]),
             listProducts: vi.fn().mockResolvedValue([
                 {
                     id: 1,
@@ -123,11 +118,10 @@ describe("HomeTest", () => {
             listStores: vi
                 .fn()
                 .mockResolvedValue([{ id: 1, name: "Loja Norte" }]),
-            listAddresses: vi
-                .fn()
-                .mockResolvedValue([
-                    { id: 5, first_name: "Ana", last_name: "Silva" }
-                ])
+            listAddresses: vi.fn().mockResolvedValue([
+                { id: 5, first_name: "Ana", last_name: "Silva" },
+                { id: 6, first_name: "Loja", last_name: "Norte" }
+            ])
         } as unknown as BudyAPI;
     });
 
@@ -167,7 +161,7 @@ describe("HomeTest", () => {
         expect(rows[0].textContent).toContain("BD-000002");
         expect(rows[0].textContent).toContain("Loja Norte");
         expect(rows[0].textContent).toContain("Ana Silva");
-        expect(api.listAddresses).toHaveBeenCalledWith([5]);
+        expect(api.listAddresses).toHaveBeenCalledWith([6, 5]);
         expect(
             screen
                 .getByRole("link", { name: "All orders" })
@@ -177,24 +171,14 @@ describe("HomeTest", () => {
 
     test("test_render_figures", async () => {
         // the figures are the ones of the orders paid in the last day,
-        // compared with the ones of the day before
+        // compared with the ones of the day before, summed by the server
         const { container } = await renderHome();
-        expect(api.listOrders).toHaveBeenCalledWith({
-            filters: [
-                "paid:equals:true",
-                `date:gt:${Math.floor(NOW - 2 * DAY)}`
-            ],
-            limit: FIGURES_LIMIT
-        });
-        const euros = (value: number) =>
-            new Intl.NumberFormat(undefined, {
-                style: "currency",
-                currency: "EUR"
-            }).format(value);
+        expect(api.figures).toHaveBeenCalledWith(NOW - DAY, NOW);
+        expect(api.figures).toHaveBeenCalledWith(NOW - 2 * DAY, NOW - DAY);
         expect(stats(container)).toEqual([
-            `Sales, last 24 h${euros(50)}▲ 25.0%vs the day before`,
+            "Sales, last 24 h€50.00▲ 25.0%vs the day before",
             "Orders, last 24 h2▲ 100.0%vs the day before",
-            `Average order, last 24 h${euros(25)}▼ 37.5%vs the day before`,
+            "Average order, last 24 h€25.00▼ 37.5%vs the day before",
             "Units sold, last 24 h3▲ 200.0%vs the day before"
         ]);
         expect(container.querySelector(".home-change-up")).toBeTruthy();
@@ -204,15 +188,66 @@ describe("HomeTest", () => {
     test("test_render_figures_first", async () => {
         // the figures of a first day of sales are not compared, as
         // there's nothing to compare them with
-        api.listOrders = vi
-            .fn()
-            .mockImplementation(async (options) =>
-                options.filters ? [paid({ id: 3, date: NOW - 60 })] : []
-            );
-        const { container } = await renderHome();
-        expect(stats(container)[1]).toBe(
-            "Orders, last 24 h1–vs the day before"
+        api.figures = mockFigures(
+            {
+                orders: 1,
+                units: 1,
+                sales: [{ currency: "EUR", total: 10, orders: 1 }]
+            },
+            { orders: 0, units: 0, sales: [] }
         );
+        const { container } = await renderHome();
+        expect(stats(container)).toEqual([
+            "Sales, last 24 h€10.00–vs the day before",
+            "Orders, last 24 h1–vs the day before",
+            "Average order, last 24 h€10.00–vs the day before",
+            "Units sold, last 24 h1–vs the day before"
+        ]);
+    });
+
+    test("test_render_figures_currencies", async () => {
+        // the sales of different currencies can't be added, so the ones
+        // of the currency of the most orders are shown, and noted so
+        api.figures = mockFigures(
+            {
+                orders: 3,
+                units: 4,
+                sales: [
+                    { currency: "EUR", total: 50, orders: 2 },
+                    { currency: "GBP", total: 5, orders: 1 }
+                ]
+            },
+            {
+                orders: 2,
+                units: 2,
+                sales: [
+                    { currency: "GBP", total: 30, orders: 1 },
+                    { currency: "EUR", total: 40, orders: 1 }
+                ]
+            }
+        );
+        const { container } = await renderHome();
+        expect(stats(container)).toEqual([
+            "Sales, last 24 h€50.00▲ 25.0%vs the day before · main currency",
+            "Orders, last 24 h3▲ 50.0%vs the day before",
+            "Average order, last 24 h€25.00▼ 37.5%vs the day before · main currency",
+            "Units sold, last 24 h4▲ 100.0%vs the day before"
+        ]);
+    });
+
+    test("test_render_figures_empty", async () => {
+        // a day with no sales has no currency, its sales being zero
+        api.figures = mockFigures(
+            { orders: 0, units: 0, sales: [] },
+            { orders: 0, units: 0, sales: [] }
+        );
+        const { container } = await renderHome();
+        expect(stats(container)).toEqual([
+            "Sales, last 24 h0.00–vs the day before",
+            "Orders, last 24 h0–vs the day before",
+            "Average order, last 24 h0.00–vs the day before",
+            "Units sold, last 24 h0–vs the day before"
+        ]);
     });
 
     test("test_render_low_stock", async () => {
@@ -243,11 +278,13 @@ describe("HomeTest", () => {
 
     test("test_render_errors", async () => {
         // the counts and the figures that can't be retrieved are not
-        // shown as zero, and the lists that can't be retrieved are empty
+        // shown as zero, and the lists that can't be retrieved are told
+        // so, instead of being shown as lists with nothing in them
         api.countOrders = vi.fn().mockRejectedValue(new Error("Forbidden"));
+        api.figures = vi.fn().mockRejectedValue(new Error("Forbidden"));
         api.listOrders = vi.fn().mockRejectedValue(new Error("Forbidden"));
         api.listStores = vi.fn().mockRejectedValue(new Error("Forbidden"));
-        api.listProducts = vi.fn().mockRejectedValue(new Error("Forbidden"));
+        api.listProducts = vi.fn().mockRejectedValue(new Error("Offline"));
         const { container } = await renderHome();
         expect(queues(container).map((queue) => queue[0])).toEqual([
             "-",
@@ -262,9 +299,22 @@ describe("HomeTest", () => {
             "Average order, last 24 h-",
             "Units sold, last 24 h-"
         ]);
-        expect(screen.getByText("No orders yet")).toBeTruthy();
-        expect(screen.getByText("Nothing low on stock")).toBeTruthy();
+        expect(
+            screen.getByText("Couldn't load the orders: Forbidden")
+        ).toBeTruthy();
+        expect(
+            screen.getByText("Couldn't load the products: Offline")
+        ).toBeTruthy();
         expect(api.listAddresses).toHaveBeenCalledWith([]);
+    });
+
+    test("test_render_errors_unknown", async () => {
+        // a failure with no message (e.g. not an error) is told as so
+        api.listOrders = vi.fn().mockRejectedValue("Offline");
+        await renderHome();
+        expect(
+            screen.getByText("Couldn't load the orders: Request failed")
+        ).toBeTruthy();
     });
 
     test("test_render_loading", () => {

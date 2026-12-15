@@ -13,7 +13,6 @@ import {
     formatQuantity,
     orderAddressIds,
     orderCustomer,
-    orderFigures,
     orderFulfilment,
     orderOmniTime,
     orderPayment,
@@ -111,14 +110,16 @@ describe("OrderTest", () => {
             "success"
         ]);
 
-        // a paid order that is canceled or returned is refunded
+        // a paid order that is canceled or returned is still paid, as
+        // budy doesn't refund its payment (its fulfilment says that it
+        // was canceled or returned)
         expect(orderPayment(mockOrder({ status: "canceled" }))).toEqual([
-            "Refunded",
-            "error"
+            "Paid",
+            "success"
         ]);
         expect(orderPayment(mockOrder({ status: "returned" }))).toEqual([
-            "Refunded",
-            "error"
+            "Paid",
+            "success"
         ]);
     });
 
@@ -225,6 +226,36 @@ describe("OrderTest", () => {
         expect(
             orderCustomer(mockOrder({ shipping_address: 1 }), addresses)
         ).toBe("Ana Silva");
+
+        // the shipping address of a store pickup order is a copy of the
+        // one of the store, so only its billing address (or its account)
+        // names its customer
+        expect(
+            orderCustomer(
+                mockOrder({
+                    store: 1,
+                    shipping_address: 1,
+                    billing_address: 2
+                }),
+                addresses
+            )
+        ).toBe("Rui Costa");
+        expect(
+            orderCustomer(
+                mockOrder({
+                    store: { id: 1, name: "Loja Norte" },
+                    shipping_address: { id: 4, first_name: "Loja Norte" },
+                    account: { id: 1, username: "joao", first_name: "Joao" }
+                }),
+                addresses
+            )
+        ).toBe("Joao");
+        expect(
+            orderCustomer(
+                mockOrder({ store: 1, shipping_address: 1 }),
+                addresses
+            )
+        ).toBe(null);
         expect(
             orderCustomer(
                 mockOrder({
@@ -328,59 +359,15 @@ describe("OrderTest", () => {
     });
 
     test("test_format_money", () => {
-        expect(formatMoney(1234.5, "EUR")).toBe(
-            new Intl.NumberFormat(undefined, {
-                style: "currency",
-                currency: "EUR"
-            }).format(1234.5)
-        );
+        // the amounts are shown in the conventions of the rest of the
+        // admin, whatever the locale of the browser
+        expect(formatMoney(1234.5, "EUR")).toBe("€1,234.50");
+        expect(formatMoney(-5, "GBP")).toBe("-£5.00");
         expect(formatMoney(10, null)).toBe("10.00");
         expect(formatMoney(10, "INVALID")).toBe("10.00");
         expect(formatMoney(0, undefined)).toBe("0.00");
         expect(formatMoney(null, "EUR")).toBe("-");
         expect(formatMoney(undefined)).toBe("-");
-    });
-
-    test("test_order_figures", () => {
-        const now = 1000000;
-        const orders = [
-            mockOrder({ date: now - 60, total: 10, quantity: 1 }),
-            mockOrder({ date: now - 86400, total: 30, quantity: 2 }),
-            mockOrder({ date: now - 86401, total: 100, quantity: 5 }),
-            mockOrder({ date: now + 60, total: 1000, quantity: 9 }),
-            mockOrder({ date: null, total: 1000, quantity: 9 }),
-            mockOrder({ total: 1000 })
-        ];
-
-        // the period is the one ending at the moment (included), from
-        // its start (left out), so that an order paid exactly a day
-        // before is in the day before, never in both of them, and the
-        // orders paid after it or never paid are left out of it
-        expect(orderFigures(orders, now, 86400)).toEqual({
-            sales: 10,
-            orders: 1,
-            average: 10,
-            units: 1
-        });
-        expect(orderFigures(orders, now - 86400, 86400)).toEqual({
-            sales: 130,
-            orders: 2,
-            average: 65,
-            units: 7
-        });
-        expect(orderFigures([], now, 86400)).toEqual({
-            sales: 0,
-            orders: 0,
-            average: 0,
-            units: 0
-        });
-        expect(
-            orderFigures(
-                [mockOrder({ date: now, total: 5, quantity: undefined })],
-                now,
-                86400
-            ).units
-        ).toBe(0);
     });
 
     test("test_format_change", () => {

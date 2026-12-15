@@ -11,7 +11,12 @@ import {
 import { useAPI } from "../../../hooks";
 import { Address, Order, Store } from "../../../api/budy";
 import { Icon, Link, Status, TextInput } from "../../atoms";
-import { ContentHeader, DataTable, FilterTabs } from "../../molecules";
+import {
+    ContentHeader,
+    DataTable,
+    ErrorBox,
+    FilterTabs
+} from "../../molecules";
 import {
     ORDER_TABS,
     OrderTab,
@@ -75,18 +80,25 @@ export const loadAddresses = async (
 /**
  * Builds the columns of a table of orders, the stores and the
  * addresses (by their identifier) naming the store of the pickup
- * orders and the customers of the orders.
+ * orders and the customers of the orders, and the address of the
+ * list (with its filters), if any, being the one the pages of the
+ * orders go back to.
  */
 export const orderColumns = (
     stores: Map<number, Store>,
-    addresses: Map<number, Address> = new Map()
+    addresses: Map<number, Address> = new Map(),
+    list?: string
 ) => [
     {
         key: "reference",
         header: "Order",
         render: (order: Order) => (
             <span className="orders-list-reference">
-                <Link to={`/orders/${order.id}`} style={["orders-list-id"]}>
+                <Link
+                    to={`/orders/${order.id}`}
+                    state={list === undefined ? undefined : { list: list }}
+                    style={["orders-list-id"]}
+                >
                     {order.reference}
                 </Link>
                 {order.notes && (
@@ -225,13 +237,18 @@ export const OrdersList: FC = () => {
     const [total, setTotal] = useState<number | null>(null);
     const [counts, setCounts] = useState<Map<OrderTab, number>>(new Map());
     const [stores, setStores] = useState<Map<number, Store>>(new Map());
+    const [error, setError] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
 
     // the tab, the search and the page are kept in the address of
-    // the page, so that they're kept on its refresh and can be linked
+    // the page, so that they're kept on its refresh and can be linked,
+    // the search being run without the spaces around it (e.g. of a
+    // pasted reference) while it's kept as typed in the field
     const tab = findOrderTab(params.get("tab"));
     const query = params.get("query") || "";
+    const search = query.trim();
     const page = parsePage(params.get("page"));
+    const list = `/orders${params.toString() ? `?${params}` : ""}`;
     const setFilters = (tab: OrderTab, query: string, page = 1) =>
         setParams(
             {
@@ -247,12 +264,18 @@ export const OrdersList: FC = () => {
     // changed in the meantime) are ignored, instead of replacing them
     const fetch = useRef(0);
 
+    // keeps the counts of the tabs, so that the total of the orders of
+    // the tab (with no search) is the one already counted for it, not
+    // counted once more for every page of the tab
+    const tabCounts = useRef<Promise<(number | null)[]> | null>(null);
+
     useEffect(() => {
-        Promise.all(
+        tabCounts.current = Promise.all(
             ORDER_TABS.map((tab) =>
                 api.countOrders({ filters: tab.filters }).catch(() => null)
             )
-        ).then((values) =>
+        );
+        tabCounts.current.then((values) =>
             setCounts(
                 new Map(
                     ORDER_TABS.flatMap((tab, index) =>
@@ -276,9 +299,10 @@ export const OrdersList: FC = () => {
         const fetchOrders = async () => {
             const options = {
                 filters: tab.filters,
-                query: query,
-                field: searchField(query)
+                query: search,
+                field: searchField(search)
             };
+            let failure: string | null = null;
             const [ordersData, totalData] = await Promise.all([
                 api
                     .listOrders({
@@ -286,33 +310,62 @@ export const OrdersList: FC = () => {
                         skip: (page - 1) * PAGE_SIZE,
                         limit: PAGE_SIZE
                     })
-                    .catch(() => []),
-                api.countOrders(options).catch(() => null)
+                    .catch((err) => {
+                        failure =
+                            err instanceof Error
+                                ? err.message
+                                : "Request failed";
+                        return [];
+                    }),
+                countOrders(options)
             ]);
             const addressesData = await loadAddresses(api, ordersData);
             if (fetch.current !== current) return;
             setOrders(ordersData);
             setAddresses(addressesData);
             setTotal(totalData);
+            setError(failure);
             setLoading(false);
+        };
+
+        // counts the orders of the tab with the count of the tab, when
+        // there's no search and it was counted, or on their own otherwise
+        const countOrders = async (options: {
+            filters: string[];
+            query: string;
+            field?: string;
+        }): Promise<number | null> => {
+            if (!options.query && tabCounts.current) {
+                const counted = (await tabCounts.current)[
+                    ORDER_TABS.indexOf(tab)
+                ];
+                if (counted !== null) return counted;
+            }
+            return api.countOrders(options).catch(() => null);
         };
 
         // the search is only run once the typing stops, the other
         // changes (e.g. of the tab or the page) are run right away
-        if (!query) {
+        if (!search) {
             fetchOrders();
             return;
         }
         const timeout = setTimeout(fetchOrders, SEARCH_DELAY);
         return () => clearTimeout(timeout);
-    }, [api, tab, query, page]);
+    }, [api, tab, search, page]);
 
     const columns = useMemo(
-        () => orderColumns(stores, addresses),
-        [stores, addresses]
+        () => orderColumns(stores, addresses, list),
+        [stores, addresses, list]
     );
     const pages =
         total === null ? page : Math.max(Math.ceil(total / PAGE_SIZE), 1);
+
+    // a page past the last one (e.g. of an old link) is replaced by the
+    // last one, once the number of pages is known
+    useEffect(() => {
+        if (!loading && page > pages) setFilters(tab.value, query, pages);
+    }, [loading, page, pages]);
     const from = orders.length ? (page - 1) * PAGE_SIZE + 1 : 0;
     const to = (page - 1) * PAGE_SIZE + orders.length;
 
@@ -326,6 +379,9 @@ export const OrdersList: FC = () => {
                         : "Orders of the store, newest first"
                 }
             />
+            {error && (
+                <ErrorBox message={`Couldn't load the orders: ${error}`} />
+            )}
             <DataTable
                 header={
                     <div className="orders-list-filters">
@@ -363,7 +419,9 @@ export const OrdersList: FC = () => {
                 data={orders}
                 loading={loading}
                 emptyMessage="Nothing matches these filters"
-                onRowClick={(order) => navigate(`/orders/${order.id}`)}
+                onRowClick={(order) =>
+                    navigate(`/orders/${order.id}`, { state: { list: list } })
+                }
                 footer={
                     <span className="orders-list-footer">
                         <span>
