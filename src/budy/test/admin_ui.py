@@ -100,10 +100,29 @@ class AdminUITest(unittest.TestCase):
     def test_admin_ui_path_outside(self):
         self._build()
 
-        response = self.app.get("/admin-ui/../../../../../../etc/passwd")
+        with open(os.path.join(self.app.static_path, "secret.txt"), "wb") as file:
+            file.write(b"secret")
 
-        self.assertEqual(response.code, 401)
-        self.assertNotIn(b"root:", response.data)
+        # the paths outside of the admin UI directory are all answered
+        # with the index, the existing files (inside or outside of the
+        # static directory) as the missing ones, so that nothing is told
+        # about them (e.g. if a file exists in the server)
+        for path in (
+            "/admin-ui/../secret.txt",
+            "/admin-ui/../../../../../../etc/passwd",
+            "/admin-ui/../../../../../../etc/missing",
+            "/admin-ui//etc/passwd",
+            "/admin-ui/./../admin-ui/../secret.txt",
+        ):
+            response = self.app.get(path)
+
+            self.assertEqual(response.code, 200, path)
+            self.assertEqual(response.data, b"<html>index</html>", path)
+
+        response = self.app.get("/admin-ui/./index.js")
+
+        self.assertEqual(response.code, 200)
+        self.assertEqual(response.data, b"console.log('index');")
 
     def _build(self):
         path = os.path.join(self.app.static_path, "admin-ui")

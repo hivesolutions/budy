@@ -54,12 +54,17 @@ class AdminUIController(appier.Controller):
 
     @appier.route("/admin-ui/<regex('.+'):path>", "GET")
     def admin_ui_path(self, path):
-        # tries to serve the requested static file and if
-        # it does not exist falls back to the index file
-        # to support client-side routing
-        resource = os.path.join(ADMIN_UI_PREFIX, path)
-        static_path = os.path.join(self.owner.static_path, resource)
-        if os.path.isfile(static_path):
+        # tries to serve the requested static file, only when it's
+        # inside of the admin UI directory (so that nothing is told
+        # about the files outside of it), and if it does not exist
+        # falls back to the index file to support client-side routing
+        base_path = os.path.normpath(
+            os.path.join(self.owner.static_path, ADMIN_UI_PREFIX)
+        )
+        static_path = os.path.normpath(os.path.join(base_path, path))
+        is_inside = static_path.startswith(base_path + os.sep)
+        if is_inside and os.path.isfile(static_path):
+            resource = os.path.relpath(static_path, self.owner.static_path)
             return self.send_static(resource, cache=True)
         return self._serve_index()
 
