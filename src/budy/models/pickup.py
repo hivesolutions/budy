@@ -1,0 +1,708 @@
+#!/usr/bin/python
+# -*- coding: utf-8 -*-
+
+# Hive Budy
+# Copyright (c) 2008-2024 Hive Solutions Lda.
+#
+# This file is part of Hive Budy.
+#
+# Hive Budy is free software: you can redistribute it and/or modify
+# it under the terms of the Apache License as published by the Apache
+# Foundation, either version 2.0 of the License, or (at your option) any
+# later version.
+#
+# Hive Budy is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# Apache License for more details.
+#
+# You should have received a copy of the Apache License along with
+# Hive Budy. If not, see <http://www.apache.org/licenses/>.
+
+__author__ = "João Magalhães <joamag@hive.pt>"
+""" The author(s) of the module """
+
+__copyright__ = "Copyright (c) 2008-2024 Hive Solutions Lda."
+""" The copyright for the module """
+
+__license__ = "Apache License, Version 2.0"
+""" The license for the module """
+
+import hmac
+import time
+import random
+
+import appier
+import appier_extras
+
+from . import base
+from . import store
+
+WINDOW_DAYS = 10.0
+""" The default number of days a pickup waits to be collected
+at the store, once ready, before it expires """
+
+REMINDER_DAYS = [3.0, 8.0]
+""" The default number of days after which the reminders
+of a ready pickup are sent, a regular reminder and then
+the last call, before the pickup expires """
+
+REMINDER_NAMES = ["pickup.reminder", "pickup.last_call"]
+""" The names of the notifications of the reminders of a
+ready pickup, by the order in which they're sent """
+
+
+class Pickup(base.BudyBase):
+    """
+    Represents the pickup of a paid order at a store, run by
+    budy, from the sourcing of its items (in the store itself
+    or in another shop that sends them through an Omni transfer)
+    to their hand-over to the customer, with a pickup code.
+    """
+
+    STATUS_S = dict(
+        to_source="to_source",
+        to_dispatch="to_dispatch",
+        in_transit="in_transit",
+        at_store="at_store",
+        reserved="reserved",
+        ready="ready",
+        collected="collected",
+        expired="expired",
+        canceled="canceled",
+    )
+
+    STATUS_C = dict(
+        to_source="red",
+        to_dispatch="orange",
+        in_transit="blue",
+        at_store="purple",
+        reserved="purple",
+        ready="orange",
+        collected="green",
+        expired="red",
+        canceled="red",
+    )
+
+    MODE_S = dict(transfer="transfer", reserve="reserve")
+
+    status = appier.field(
+        initial="to_source",
+        index=True,
+        safe=True,
+        meta="enum",
+        enum=STATUS_S,
+        colors=STATUS_C,
+    )
+
+    mode = appier.field(
+        index=True,
+        safe=True,
+        meta="enum",
+        enum=MODE_S,
+        observations="""How the items reach the pickup store, either
+        reserved in the store itself (that holds every item) or sent
+        from the source store through an Omni transfer""",
+    )
+
+    code = appier.field(
+        safe=True,
+        private=True,
+        meta="secret",
+        observations="""The 6 digit code that the customer gives at
+        the store to collect the order, checked at the hand-over""",
+    )
+
+    deadline = appier.field(
+        type=int,
+        index=True,
+        safe=True,
+        meta="datetime",
+        observations="""The time until which the ready pickup waits
+        to be collected at the store, before it expires""",
+    )
+
+    dispatch_date = appier.field(type=int, index=True, safe=True, meta="datetime")
+
+    receive_date = appier.field(type=int, index=True, safe=True, meta="datetime")
+
+    ready_date = appier.field(type=int, index=True, safe=True, meta="datetime")
+
+    collect_date = appier.field(type=int, index=True, safe=True, meta="datetime")
+
+    transfer_id = appier.field(
+        type=int,
+        index="hashed",
+        safe=True,
+        description="Transfer ID",
+        observations="""The object ID of the Omni transfer that sends
+        the items from the source store to the pickup store""",
+    )
+
+    transfer_code = appier.field(
+        index="hashed",
+        safe=True,
+        observations="""The identifier of the Omni transfer (eg:
+        TRFLJNO00353), printed as a barcode in the tag of the pickup,
+        that is scanned when the parcel arrives at the pickup store""",
+    )
+
+    transport_slip = appier.field(
+        index="hashed",
+        safe=True,
+        observations="""The identifier of the transport slip that Omni
+        issues for the transfer (eg: TRSLJNO00353), that travels with
+        the parcel""",
+    )
+
+    atcud = appier.field(
+        safe=True,
+        description="ATCUD",
+        observations="""The ATCUD of the transport slip, as communicated
+        to the tax authority (AT), that travels with the parcel""",
+    )
+
+    return_id = appier.field(
+        type=int,
+        index="hashed",
+        safe=True,
+        description="Return ID",
+        observations="""The object ID of the Omni transfer that returns
+        the items to the source store, once the pickup expires or it's
+        canceled after being sent""",
+    )
+
+    return_code = appier.field(index="hashed", safe=True)
+
+    notifications = appier.field(
+        type=list,
+        initial=[],
+        safe=True,
+        observations="""The list of notifications that have
+        already been sent for the current pickup, this is used to
+        prevent the same notification from being sent multiple times""",
+    )
+
+    events = appier.field(
+        type=list,
+        initial=[],
+        safe=True,
+        observations="""The log of the changes of status of the pickup,
+        each with its status and the time of the change""",
+    )
+
+    order = appier.field(
+        type=appier.reference("Order", name="id"),
+        index=True,
+        eager=True,
+        observations="""The paid order whose items are picked up""",
+    )
+
+    store = appier.field(
+        type=appier.reference("Store", name="id"),
+        index=True,
+        eager=True,
+        observations="""The store at which the order is picked up""",
+    )
+
+    source = appier.field(
+        type=appier.reference("Store", name="id"),
+        index=True,
+        eager=True,
+        observations="""The store that holds the items of the order,
+        the pickup store itself for an in-store reservation""",
+    )
+
+    @classmethod
+    def validate(cls):
+        return super(Pickup, cls).validate() + [
+            appier.not_null("order"),
+            appier.not_null("store"),
+        ]
+
+    @classmethod
+    def list_names(cls):
+        return [
+            "id",
+            "order",
+            "store",
+            "source",
+            "status",
+            "transfer_code",
+            "deadline",
+        ]
+
+    @classmethod
+    def order_name(cls):
+        return ["id", -1]
+
+    @classmethod
+    def create_s(cls, order):
+        """
+        Creates the pickup of the provided paid order, at the store
+        of the order, sourcing its items from the per-store stock
+        of the products (as synced from Omni).
+
+        :type order: Order
+        :param order: The paid order, with a store, whose pickup is
+        going to be created.
+        :rtype: Pickup
+        :return: The pickup created for the order.
+        """
+
+        appier.verify(order.paid, message="Order is not yet paid")
+        appier.verify(order.store, message="No store defined for order")
+        appier.verify(
+            not cls.get(order=order.id, raise_e=False),
+            message="Order already has a pickup",
+        )
+        pickup = cls(code=cls._generate_code())
+        pickup.order = order
+        pickup.store = order.store
+        pickup._source()
+        pickup.save()
+        return pickup
+
+    @classmethod
+    @appier.operation(
+        name="Scan to Receive",
+        parameters=(("Barcode", "barcode", str),),
+    )
+    def scan_s(cls, barcode):
+        """
+        Receives at the pickup store the pickup of the provided
+        barcode, as scanned from its tag when the parcel arrives,
+        either the one of its Omni transfer or of its order.
+
+        An unknown barcode changes nothing, raising an error.
+
+        :type barcode: String
+        :param barcode: The barcode scanned from the tag, either the
+        identifier of the Omni transfer or the reference of the order.
+        :rtype: Pickup
+        :return: The pickup that was received.
+        """
+
+        from . import order
+
+        barcode = (barcode or "").strip()
+        pickup = cls.get(transfer_code=barcode, raise_e=False) if barcode else None
+        if not pickup and barcode:
+            _order = order.Order.get(reference=barcode, raise_e=False)
+            pickup = cls.get(order=_order.id, raise_e=False) if _order else None
+        if not pickup:
+            raise appier.OperationalError(
+                message="No pickup found for barcode '%s'" % barcode
+            )
+        pickup.receive_s()
+        return pickup
+
+    @classmethod
+    def _generate_code(cls):
+        return "%06d" % random.SystemRandom().randint(0, 999999)
+
+    @appier.operation(
+        name="Assign Source",
+        parameters=(("Store", "store", int),),
+    )
+    def assign_source_s(self, store):
+        """
+        Assigns the store (by its ID) that holds the items of the
+        pickup, by hand, as when no single store holds every item.
+
+        The pickup store itself reserves the items, with no transfer,
+        any other store is then asked to dispatch them.
+
+        :type store: int
+        :param store: The ID of the store that holds the items.
+        """
+
+        self._verify_status("to_source", "to_dispatch", "reserved")
+        source = self.__class__._find_store(store)
+        is_reserve = source.id == self.store.id
+        self.source = source
+        self.mode = "reserve" if is_reserve else "transfer"
+        self._set_status("reserved" if is_reserve else "to_dispatch")
+        self.save()
+
+    @appier.operation(name="Dispatch")
+    def dispatch_s(self):
+        """
+        Dispatches the items of the pickup from the source store to
+        the pickup store, creating the Omni transfer between both,
+        whose identifier, transport slip and ATCUD are kept for the
+        tag of the pickup.
+        """
+
+        self._verify_status("to_dispatch")
+        appier.verify(
+            not self.transfer_id, message="Pickup already has an Omni transfer"
+        )
+        transfer = self._transfer(self.source, self.store)
+        self.transfer_id = transfer["object_id"]
+        self.transfer_code = transfer.get("identifier", None)
+        self.dispatch_date = time.time()
+        self._set_status("in_transit")
+        self.save()
+
+        # tries to retrieve the transport slip of the transfer right away,
+        # as Omni issues it (and communicates it to AT) right after the
+        # transfer, the tag retrying in case it's not yet issued
+        self._sync_transfer()
+
+    @appier.operation(name="Sync Transfer")
+    def sync_transfer_s(self):
+        """
+        Retrieves from Omni the transport slip of the transfer of the
+        pickup and its ATCUD, as issued (and communicated to AT) by
+        Omni right after the transfer is created.
+        """
+
+        appier.verify(self.transfer_id, message="Pickup has no Omni transfer")
+        api = self.owner.get_omni_api()
+        transfer = api.get_transfer(self.transfer_id)
+        slip = transfer.get("transportation_slip", None) or dict()
+        self.transfer_code = transfer.get("identifier", self.transfer_code)
+        self.transport_slip = slip.get("identifier", None) or transfer.get(
+            "document_code", None
+        )
+        self.atcud = slip.get("atcud", None)
+        self.save()
+
+    @appier.operation(name="Receive")
+    def receive_s(self):
+        """
+        Receives the parcel of the pickup at the pickup store, as
+        sent from the source store.
+        """
+
+        self._verify_status("in_transit")
+        self.receive_date = time.time()
+        self._set_status("at_store")
+        self.save()
+
+    @appier.operation(name="Mark Ready")
+    def mark_ready_s(self):
+        """
+        Marks the pickup as ready to be collected at the store, from
+        then on waiting for the customer until its deadline, marking
+        the order as sent and notifying the customer.
+        """
+
+        self._verify_status("at_store", "reserved")
+        window = appier.conf("PICKUP_WINDOW_DAYS", WINDOW_DAYS, cast=float)
+        self.ready_date = time.time()
+        self.deadline = self.ready_date + window * 86400
+        self._set_status("ready")
+        self.save()
+        order = self.order.reload()
+        if order.status in ("paid", "invoiced"):
+            order.mark_sent_s()
+        self.notify_s("pickup.ready")
+
+    @appier.operation(
+        name="Send Reminder",
+        parameters=(("Last Call", "last", bool, False),),
+    )
+    def remind_s(self, last=False):
+        """
+        Reminds the customer that the ready pickup waits to be
+        collected, either with a regular reminder or the last call
+        before the pickup expires.
+
+        :type last: bool
+        :param last: If the reminder is the last call, sent shortly
+        before the pickup expires.
+        """
+
+        self._verify_status("ready")
+        self.notify_s(REMINDER_NAMES[1] if last else REMINDER_NAMES[0])
+
+    @appier.operation(
+        name="Confirm Pickup",
+        parameters=(("Code", "code", str),),
+    )
+    def confirm_s(self, code):
+        """
+        Confirms the hand-over of the pickup to the customer, that
+        gives its pickup code at the store, a wrong code changing
+        nothing, marking the order as received.
+
+        :type code: String
+        :param code: The pickup code given by the customer.
+        """
+
+        self._verify_status("ready")
+        expected = getattr(self.reload(rules=False), "code", None) or ""
+        code = (code or "").strip()
+        is_valid = hmac.compare_digest(
+            appier.legacy.bytes(code), appier.legacy.bytes(expected)
+        )
+        if not code or not is_valid:
+            raise appier.OperationalError(message="Invalid pickup code")
+        self.collect_date = time.time()
+        self._set_status("collected")
+        self.save()
+        order = self.order.reload()
+        if order.status == "sent":
+            order.mark_received_s()
+        self.notify_s("pickup.collected")
+
+    @appier.operation(name="Expire")
+    def expire_s(self):
+        """
+        Expires the ready pickup not collected until its deadline,
+        returning its items to the source store, canceling the order
+        and marking it as to be refunded (by hand).
+        """
+
+        self._verify_status("ready")
+        self._close("expired")
+
+    @appier.operation(name="Cancel")
+    def cancel_s(self):
+        """
+        Cancels the pickup before its hand-over, returning its items
+        to the source store in case they were already sent, canceling
+        the order and marking it as to be refunded (by hand).
+        """
+
+        self._verify_status(
+            "to_source", "to_dispatch", "in_transit", "at_store", "reserved", "ready"
+        )
+        self._close("canceled")
+
+    def notify_s(self, name, *args, **kwargs):
+        pickup = self.reload(map=True)
+        order = self.order.reload(map=True)
+        receiver = order.get("email", None)
+        receiver = kwargs.get("email", receiver)
+        code = getattr(self.reload(rules=False), "code", None)
+        appier_extras.admin.Event.notify_g(
+            name,
+            arguments=dict(
+                params=dict(
+                    payload=pickup,
+                    pickup=pickup,
+                    order=order,
+                    code=code,
+                    receiver=receiver,
+                    extra=kwargs,
+                )
+            ),
+        )
+        exists = name in self.notifications
+        if not exists:
+            self.notifications.append(name)
+        self.save()
+
+    @appier.link(name="Tag")
+    def tag_url(self, absolute=False):
+        return appier.get_app().url_for("pickup_api.tag", id=self.id, absolute=absolute)
+
+    @appier.link(name="Tag PDF")
+    def tag_pdf_url(self, absolute=False):
+        return appier.get_app().url_for(
+            "pickup_api.tag_pdf", id=self.id, absolute=absolute
+        )
+
+    @property
+    def reminder(self):
+        """
+        The name of the reminder of the ready pickup that is due (not
+        yet sent) by the time it has waited at the store, the latest
+        one only, in case several are due (eg: after a long downtime).
+
+        :rtype: String
+        :return: The name of the reminder that is due, or none in case
+        no reminder is due.
+        """
+
+        if not self.status == "ready" or not self.ready_date:
+            return None
+        days = appier.conf("PICKUP_REMINDER_DAYS", REMINDER_DAYS, cast=list)
+        elapsed = (time.time() - self.ready_date) / 86400.0
+        due = [
+            name for name, _days in zip(REMINDER_NAMES, days) if elapsed >= float(_days)
+        ]
+        if not due or due[-1] in self.notifications:
+            return None
+        return due[-1]
+
+    @property
+    def is_expired(self):
+        if not self.status == "ready" or not self.deadline:
+            return False
+        return time.time() > self.deadline
+
+    @classmethod
+    def _find_store(cls, id):
+        _store = store.Store.get(id=id, raise_e=False)
+        appier.verify(_store, message="No store found for ID '%s'" % id)
+        return _store
+
+    def _source(self):
+        """
+        Sources the items of the pickup from the per-store stock of
+        their products: reserved in the pickup store when it holds
+        every item, otherwise sent from the fulfilment store or from
+        the store with the most stock, the pickup waiting for a source
+        to be assigned (by hand) when no single store holds every item.
+        """
+
+        needs = self._needs()
+        stores = [_store for _store in store.Store.find() if _store.omni_id]
+
+        if self._holds(needs, self.store):
+            self.source = self.store
+            self.mode = "reserve"
+            self._set_status("reserved")
+            return
+
+        fulfilment_id = appier.conf("PICKUP_FULFILMENT_STORE", None, cast=int)
+        fulfilment = (
+            store.Store.get(id=fulfilment_id, raise_e=False) if fulfilment_id else None
+        )
+        if self._holds(needs, fulfilment):
+            self.source = fulfilment
+            self.mode = "transfer"
+            self._set_status("to_dispatch")
+            return
+
+        candidates = [
+            _store
+            for _store in stores
+            if not _store.id == self.store.id and self._holds(needs, _store)
+        ]
+        if candidates:
+            candidates.sort(key=lambda _store: -self._stock(needs, _store))
+            self.source = candidates[0]
+            self.mode = "transfer"
+            self._set_status("to_dispatch")
+            return
+
+        self._set_status("to_source")
+
+    def _needs(self):
+        needs = dict()
+        for index, line in enumerate(self.order.lines):
+            merchandise = line.merchandise
+            meta = merchandise.meta or dict()
+            object_id = meta.get("object_id", None)
+            key = object_id or "line-%d" % index
+            need = needs.get(key, None) or dict(
+                object_id=object_id, quantity=0.0, stocks=meta.get("stocks", None) or []
+            )
+            need["quantity"] += float(line.quantity)
+            needs[key] = need
+        return needs
+
+    def _holds(self, needs, _store):
+        omni_id = _store.omni_id if _store else None
+        if not omni_id or not needs:
+            return False
+        for need in appier.legacy.values(needs):
+            if not need["object_id"]:
+                return False
+            if self._available(need, omni_id) < need["quantity"]:
+                return False
+        return True
+
+    def _stock(self, needs, _store):
+        return sum(
+            [
+                self._available(need, _store.omni_id)
+                for need in appier.legacy.values(needs)
+            ]
+        )
+
+    def _available(self, need, omni_id):
+        for stock in need["stocks"]:
+            if not stock.get("store_id", None) == omni_id:
+                continue
+            on_hand = stock.get("stock_on_hand", 0) or 0
+            reserved = stock.get("stock_reserved", 0) or 0
+            return max(float(on_hand) - float(reserved), 0.0)
+        return 0.0
+
+    def _transfer(self, origin, destination, suffix=None):
+        appier.verify(origin, message="No source store defined for pickup")
+        appier.verify(
+            origin.omni_id, message="No Omni store set for store '%s'" % origin.name
+        )
+        appier.verify(
+            destination.omni_id,
+            message="No Omni store set for store '%s'" % destination.name,
+        )
+        lines = []
+        for need in appier.legacy.values(self._needs()):
+            appier.verify(
+                need["object_id"],
+                message="Product was not imported from Omni, no object ID",
+            )
+            lines.append(
+                dict(
+                    merchandise=dict(object_id=need["object_id"]),
+                    quantity=need["quantity"],
+                )
+            )
+        description = "budy:pickup:%s" % self.order.reference
+        if suffix:
+            description += ":" + suffix
+        payload = dict(
+            transfer=dict(
+                origin=dict(object_id=origin.omni_id),
+                destination=dict(object_id=destination.omni_id),
+                description=description,
+                transfer_lines=lines,
+            )
+        )
+        api = self.owner.get_omni_api()
+        return api.create_transfer(payload)
+
+    def _sync_transfer(self):
+        try:
+            self.sync_transfer_s()
+        except Exception as exception:
+            self.logger.warning(
+                "Problem retrieving transfer of pickup %s - %s ..."
+                % (self.id, exception)
+            )
+
+    def _close(self, status):
+        # returns the items to the source store in case they were sent to
+        # the pickup store (by an Omni transfer), as the items of an in-store
+        # reservation never left the store, and the ones of a pickup not yet
+        # dispatched are still in the source store
+        if self.transfer_id and not self.return_id:
+            transfer = self._transfer(self.store, self.source, suffix="return")
+            self.return_id = transfer["object_id"]
+            self.return_code = transfer.get("identifier", None)
+        self._set_status(status)
+        self.save()
+
+        # cancels the (paid) order, marking it to be refunded by hand, as
+        # there's no refund through the payment providers
+        order = self.order.reload()
+        if order.status in ("canceled", "received", "completed"):
+            return
+        order.meta = order.meta or dict()
+        order.meta.update(refund_pending=True, refund_reason="pickup %s" % status)
+        order.mark_canceled_s()
+
+    def _set_status(self, status):
+        self.status = status
+        self.events = (self.events or []) + [dict(status=status, timestamp=time.time())]
+
+    def _verify_status(self, *statuses):
+        appier.verify(
+            self.status in statuses,
+            message="Pickup is %s, not %s"
+            % (
+                self._label(self.status),
+                " or ".join(self._label(status) for status in statuses),
+            ),
+        )
+
+    def _label(self, status):
+        return status.replace("_", " ")

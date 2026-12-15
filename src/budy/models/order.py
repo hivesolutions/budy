@@ -39,6 +39,7 @@ import appier_extras
 
 from . import store
 from . import bundle
+from . import pickup
 from . import product
 from . import country
 from . import voucher
@@ -1123,6 +1124,20 @@ class Order(bundle.Bundle):
         self.decrement_inventory_s()
         self.save()
 
+        # creates the pickup of the order in case it's picked up at a store
+        # and the store pickups are run by budy, a failure in its creation
+        # (eg: an order that already has a pickup) not failing the payment,
+        # as the pickup can then be created by hand
+        pickup_enabled = appier.conf("PICKUP_ENABLED", False, cast=bool)
+        if pickup_enabled and self.store:
+            try:
+                self.create_pickup_s()
+            except Exception as exception:
+                self.logger.warning(
+                    "Problem creating pickup of order %s - %s ..."
+                    % (self.reference, exception)
+                )
+
         # wakes the import scheduler of the app in case the order is waiting
         # to be imported into Omni, so that it's imported right after its
         # payment, instead of in the next import cycle (that remains as the
@@ -1340,6 +1355,16 @@ class Order(bundle.Bundle):
             omni_retry=time.time() + delay,
         )
         return not omni_pending
+
+    @appier.operation(name="Create Pickup")
+    def create_pickup_s(self):
+        """
+        Creates the pickup of the paid order at its store, sourcing
+        its items, for the orders paid before the store pickups were
+        run by budy or whose pickup failed to be created.
+        """
+
+        pickup.Pickup.create_s(self)
 
     @appier.operation(
         name="Import Seeplus",

@@ -65,3 +65,18 @@ class Store(base.BudyBase):
     @property
     def is_restricted(self):
         return self.restrict_mode
+
+    @property
+    def omni_id(self):
+        """
+        The object ID of the Omni store that matches the store, as
+        set in the meta of the store, used to source and transfer
+        the items of the store pickups.
+
+        :rtype: int
+        :return: The object ID of the Omni store, or none in case
+        the store is not mapped to an Omni store.
+        """
+
+        omni_id = (self.meta or dict()).get("omni_id", None)
+        return int(omni_id) if omni_id else None
