@@ -80,3 +80,31 @@ class Store(base.BudyBase):
 
         omni_id = (self.meta or dict()).get("omni_id", None)
         return int(omni_id) if omni_id else None
+
+    @property
+    def print_node(self):
+        """
+        The identifier of the Colony Print node that prints the tags
+        of the store pickups packed by the store (in its label printer),
+        as set in the meta of the store.
+
+        :rtype: String
+        :return: The identifier of the Colony Print node, or none in
+        case the store has no printer for the tags.
+        """
+
+        return (self.meta or dict()).get("print_node", None) or None
+
+    @property
+    def print_printer(self):
+        """
+        The name of the printer of the Colony Print node of the store
+        that prints the tags, as set in the meta of the store, the
+        default printer of the node being used when it's not set.
+
+        :rtype: String
+        :return: The name of the printer, or none for the default
+        printer of the node.
+        """
+
+        return (self.meta or dict()).get("print_printer", None) or None

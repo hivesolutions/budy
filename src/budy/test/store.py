@@ -65,3 +65,23 @@ class StoreTest(unittest.TestCase):
 
         store.meta = dict(omni_id="")
         self.assertEqual(store.omni_id, None)
+
+    def test_print_node(self):
+        store = budy.Store(name="store", currency_code="EUR")
+        store.save()
+
+        self.assertEqual(store.print_node, None)
+        self.assertEqual(store.print_printer, None)
+
+        # the Colony Print node (and printer) of the tags of the store are
+        # set in its meta, the default printer of the node being used when
+        # no printer is set (or an empty one)
+        store.meta = dict(print_node="node-1", print_printer="")
+        store.save()
+
+        store = budy.Store.get(id=store.id)
+        self.assertEqual(store.print_node, "node-1")
+        self.assertEqual(store.print_printer, None)
+
+        store.meta = dict(print_node="node-1", print_printer="Zebra ZD421")
+        self.assertEqual(store.print_printer, "Zebra ZD421")

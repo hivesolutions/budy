@@ -1,5 +1,6 @@
 redis
 omni-api
+colony-print-api
 stripe-api
 easypay-api
 paypal-api

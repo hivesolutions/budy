@@ -29,6 +29,7 @@ __license__ = "Apache License, Version 2.0"
 """ The license for the module """
 
 import time
+import base64
 import logging
 import unittest
 
@@ -204,6 +205,40 @@ class PickupTest(unittest.TestCase):
         product = self._create_product(100, {10: 1})
         order = self._create_order(None, [(product, 1.0)])
         self.assertRaises(appier.OperationalError, budy.Pickup.scan_s, order.reference)
+
+    def test_find_barcode(self):
+        pickup = self._create_dispatched()
+        budy.Pickup.get(id=pickup.id).sync_transfer_s()
+
+        # a pickup is found by the barcode of its transfer or of its order
+        # (as printed in its tag), and by the QR code of its transport slip
+        # (with its ATCUD), as printed in the slip according to AT rules
+        qr_code = (
+            "A:123456789*B:999999990*C:PT*D:GT*E:N*F:20261215*G:GT TRS/00001"
+            "*H:ABCD1234-00001*I1:0*N:0.00*O:0.00*Q:abcd*R:0000"
+        )
+        self.assertEqual(budy.Pickup.find_barcode("TRF00001").id, pickup.id)
+        self.assertEqual(budy.Pickup.find_barcode(" TRF00001 ").id, pickup.id)
+        self.assertEqual(budy.Pickup.find_barcode(pickup.order.reference).id, pickup.id)
+        self.assertEqual(budy.Pickup.find_barcode(qr_code).id, pickup.id)
+
+        # an unknown barcode, QR code (of another document) or order with
+        # no pickup finds nothing
+        self.assertEqual(budy.Pickup.find_barcode("UNKNOWN"), None)
+        self.assertEqual(budy.Pickup.find_barcode(""), None)
+        self.assertEqual(budy.Pickup.find_barcode(None), None)
+        self.assertEqual(
+            budy.Pickup.find_barcode(qr_code.replace("ABCD1234-00001", "WXYZ-1")), None
+        )
+        product = self._create_product(100, {10: 1})
+        order = self._create_order(None, [(product, 1.0)])
+        self.assertEqual(budy.Pickup.find_barcode(order.reference), None)
+
+    def test_statuses(self):
+        self.assertEqual(budy.Pickup.statuses("to_prepare"), ("at_store", "reserved"))
+        self.assertEqual(budy.Pickup.statuses("closed"), ("expired", "canceled"))
+        self.assertEqual(budy.Pickup.statuses("ready"), ("ready",))
+        self.assertEqual(budy.Pickup.statuses("unknown"), ())
 
     def test_assign_source(self):
         norte = self._create_store("norte", 10)
@@ -568,6 +603,127 @@ class PickupTest(unittest.TestCase):
         self.assertRaises(appier.AssertionError, pickup.cancel_s)
         self.assertEqual(budy.Pickup.get(id=pickup.id).status, "collected")
 
+    def test_print_tag(self):
+        pickup = self._create_dispatched()
+        jobs = []
+
+        def print_default_node(node, **kwargs):
+            jobs.append(("default", node, None, kwargs))
+            return dict(id="job-1")
+
+        def print_printer_node(node, printer=None, **kwargs):
+            jobs.append(("printer", node, printer, kwargs))
+            return dict(id="job-2")
+
+        self.app.colony_print_api = appier.MockObject(
+            print_default_node=print_default_node,
+            print_printer_node=print_printer_node,
+        )
+
+        # a store with no printer set can't print the tags it packs
+        self.assertRaises(appier.AssertionError, pickup.print_tag_s)
+        self.assertEqual(jobs, [])
+
+        # the tag is printed in the default printer of the node of the
+        # store that packs the parcel (its source), as an XMPL document
+        source = pickup.source
+        source.meta = dict(source.meta, print_node="node-1")
+        source.save()
+        pickup = budy.Pickup.get(id=pickup.id)
+        job = pickup.print_tag_s()
+
+        self.assertEqual(job, dict(id="job-1"))
+        kind, node, printer, kwargs = jobs[0]
+        self.assertEqual((kind, node), ("default", "node-1"))
+        self.assertEqual(kwargs["format"], "xmpl")
+        self.assertEqual(kwargs["name"], "pickup %s" % pickup.order.reference)
+        self.assertIn(b"<printing_document", base64.b64decode(kwargs["data_b64"]))
+        self.assertNotEqual(budy.Pickup.get(id=pickup.id).print_date, None)
+
+        # or in its named printer, when the store sets one
+        source.meta = dict(source.meta, print_printer="Zebra ZD421")
+        source.save()
+        pickup = budy.Pickup.get(id=pickup.id)
+        self.assertEqual(pickup.print_tag_s(), dict(id="job-2"))
+        self.assertEqual(jobs[1][:3], ("printer", "node-1", "Zebra ZD421"))
+
+        # a pickup with no source (to be assigned) can't print its tag
+        product = self._create_product(None, None)
+        order = self._create_order(budy.Store.get(id=pickup.store.id), [(product, 1.0)])
+        pickup = budy.Pickup.create_s(order)
+        self.assertRaises(appier.AssertionError, pickup.print_tag_s)
+
+    def test_tag_items(self):
+        norte = self._create_store("norte", 10)
+        ring = self._create_product(100, {10: 2})
+        ring.sku = "0202ARG0003"
+        ring.upc = "OJBMSL03G"
+        ring.save()
+        watch = self._create_product(101, {10: 2})
+        watch.upc = "036000291452"
+        watch.save()
+        order = self._create_order(norte, [(ring, 2.0), (watch, 1.0)])
+        pickup = budy.Pickup.create_s(order)
+
+        # the items are coded by their UPC-A code when valid, by their SKU
+        # (encoded as a Code 128) otherwise
+        items = pickup.tag_items()
+
+        self.assertEqual(
+            [
+                (item["description"], item["quantity"], item["code"], item["upca"])
+                for item in items
+            ],
+            [
+                ("product", 2.0, "0202ARG0003", False),
+                ("product", 1.0, "036000291452", True),
+            ],
+        )
+
+    def test_tag_xmpl(self):
+        pickup = self._create_dispatched()
+        budy.Pickup.get(id=pickup.id).sync_transfer_s()
+        pickup = budy.Pickup.get(id=pickup.id)
+        product = pickup.order.lines[0].product
+        product.short_description = "Argola & Prata"
+        product.sku = "0202ARG0003"
+        product.save()
+
+        # the tag is a 100 x 150 mm XMPL document, with the stores, the
+        # transfer (with its slip and ATCUD), the order and the items, the
+        # barcodes being images (PNG, base64 encoded), the texts escaped
+        data = budy.Pickup.get(id=pickup.id).tag_xmpl()
+        text = data.decode("utf-8")
+
+        self.assertEqual(
+            text.startswith('<?xml version="1.0" encoding="UTF-8"?>'), True
+        )
+        self.assertIn('width="1000" height="1500"', text)
+        self.assertIn("STORE PICKUP", text)
+        self.assertIn("FROM sul", text)
+        self.assertIn("TO norte", text)
+        self.assertIn("TRF00001", text)
+        self.assertIn("SLIP TRS00001", text)
+        self.assertIn("ATCUD ABCD1234-00001", text)
+        self.assertIn(pickup.order.reference, text)
+        self.assertIn("Argola &amp; Prata", text)
+        self.assertEqual(text.count("<image "), 3)
+        source = text.split('source="')[1].split('"')[0]
+        self.assertEqual(base64.b64decode(source)[:4], b"\x89PNG")
+
+    def test_tag_xmpl_reserve(self):
+        norte = self._create_store("norte", 10)
+        product = self._create_product(100, {10: 1})
+        order = self._create_order(norte, [(product, 1.0)])
+
+        # an in-store reservation has a hold tag, with no transfer
+        text = budy.Pickup.create_s(order).tag_xmpl().decode("utf-8")
+
+        self.assertIn("HOLD IN STORE", text)
+        self.assertIn("AT norte", text)
+        self.assertNotIn("SLIP", text)
+        self.assertEqual(text.count("<image "), 1)
+
     def test_notify(self):
         pickup = self._create_ready()
 
@@ -585,6 +741,30 @@ class PickupTest(unittest.TestCase):
 
         self.assertEqual(pickup.tag_url(), "/api/pickups/%d/tag" % pickup.id)
         self.assertEqual(pickup.tag_pdf_url(), "/api/pickups/%d/tag.pdf" % pickup.id)
+
+    def test_stage(self):
+        pickup = self._create_dispatched()
+
+        self.assertEqual(pickup.stage, "in_transit")
+        pickup.receive_s()
+        self.assertEqual(pickup.stage, "to_prepare")
+        pickup.mark_ready_s()
+        self.assertEqual(pickup.stage, "ready")
+        pickup.expire_s()
+        self.assertEqual(pickup.stage, "closed")
+        pickup.status = "unknown"
+        self.assertEqual(pickup.stage, None)
+
+    def test_packer(self):
+        pickup = self._create_dispatched()
+
+        # the parcel is packed by the store that sends it, the pickup
+        # store itself for an in-store reservation
+        self.assertEqual(pickup.packer.name, "sul")
+        norte = budy.Store.get(id=pickup.store.id)
+        product = self._create_product(100, {norte.omni_id: 1})
+        order = self._create_order(norte, [(product, 1.0)])
+        self.assertEqual(budy.Pickup.create_s(order).packer.name, "norte")
 
     def test_reminder(self):
         pickup = self._create_ready()

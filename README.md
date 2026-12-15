@@ -86,6 +86,15 @@ Code coverage of at least 75% of the code base should be considered a priority.
 | **PICKUP_WINDOW_DAYS**      | `float` | The number of days a pickup ready at the store waits to be collected before it expires, its items being returned to the source store and its order canceled, to be refunded by hand (defaults to `10`).                                                                                                                                                                   |
 | **PICKUP_REMINDER_DAYS**    | `list`  | The number of days after which the reminder and then the last call of a pickup ready at the store are sent, separated by `;` (defaults to `3;8`).                                                                                                                                                                                                                         |
 
+Each store is mapped through its meta: `omni_id` (the object ID of its Omni store, used to source and transfer the items of the pickups), `print_node` (the Colony Print node that prints the tags of the parcels it packs) and `print_printer` (the printer of the node, its default one when not set). An admin account with a `store` in its meta (the ID of a store) is a shop account, that only sees and works the pickups of its store, the ones it hosts and the ones it sends.
+
+### Printing
+
+| Name               | Type  | Description                                                                                                                                                          |
+| ------------------ | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **PRINT_BASE_URL** | `str` | The base URL of the Colony Print service that prints the tags of the pickups straight to the label printers of the stores (defaults to `https://print.bemisc.com/`). |
+| **PRINT_KEY**      | `str` | The secret key used to authenticate with the Colony Print service, required to print the tags of the pickups through it (defaults to `None`).                        |
+
 ## Admin UI
 
 A React-based admin interface is available under `frontends/admin/` for running the store day to day, starting with the orders that need action and their pages. It's built with the components of the [Colony Print](https://github.com/hivesolutions/colony-print) admin.

@@ -28,8 +28,10 @@ __copyright__ = "Copyright (c) 2008-2024 Hive Solutions Lda."
 __license__ = "Apache License, Version 2.0"
 """ The license for the module """
 
+import re
 import hmac
 import time
+import base64
 import random
 
 import appier
@@ -50,6 +52,13 @@ the last call, before the pickup expires """
 REMINDER_NAMES = ["pickup.reminder", "pickup.last_call"]
 """ The names of the notifications of the reminders of a
 ready pickup, by the order in which they're sent """
+
+QR_CODE_REGEX = re.compile(
+    r"^A:[^*]*\*B:[^*]*\*C:[^*]*\*D:[^*]*\*E:[^*]*\*F:[^*]*\*G:[^*]*\*H:([^*]+)"
+)
+""" The regular expression that matches the QR codes printed in the
+documents according to the AT rules (eg: the transport slip of an Omni
+transfer), capturing the ATCUD of the document (its H field) """
 
 
 class Pickup(base.BudyBase):
@@ -86,6 +95,24 @@ class Pickup(base.BudyBase):
     )
 
     MODE_S = dict(transfer="transfer", reserve="reserve")
+
+    STAGES = (
+        ("to_source", ("to_source",)),
+        ("to_dispatch", ("to_dispatch",)),
+        ("in_transit", ("in_transit",)),
+        ("to_prepare", ("at_store", "reserved")),
+        ("ready", ("ready",)),
+        ("collected", ("collected",)),
+        ("closed", ("expired", "canceled")),
+    )
+    """ The stages of the pickups, by the order of their flow, each
+    with the statuses of the pickups in it, as worked by the stores
+    (eg: the pickups at the store and the ones reserved in it are
+    both to be prepared by the store) """
+
+    ACTIVE_STAGES = ("to_source", "to_dispatch", "in_transit", "to_prepare", "ready")
+    """ The stages of the pickups that still need work, from their
+    sourcing to their hand-over to the customer """
 
     status = appier.field(
         initial="to_source",
@@ -158,6 +185,7 @@ class Pickup(base.BudyBase):
     )
 
     atcud = appier.field(
+        index="hashed",
         safe=True,
         description="ATCUD",
         observations="""The ATCUD of the transport slip, as communicated
@@ -175,6 +203,14 @@ class Pickup(base.BudyBase):
     )
 
     return_code = appier.field(index="hashed", safe=True)
+
+    print_date = appier.field(
+        type=int,
+        safe=True,
+        meta="datetime",
+        observations="""The time of the last print of the tag of the
+        pickup, through Colony Print""",
+    )
 
     notifications = appier.field(
         type=list,
@@ -285,19 +321,56 @@ class Pickup(base.BudyBase):
         :return: The pickup that was received.
         """
 
-        from . import order
-
-        barcode = (barcode or "").strip()
-        pickup = cls.get(transfer_code=barcode, raise_e=False) if barcode else None
-        if not pickup and barcode:
-            _order = order.Order.get(reference=barcode, raise_e=False)
-            pickup = cls.get(order=_order.id, raise_e=False) if _order else None
+        pickup = cls.find_barcode(barcode)
         if not pickup:
             raise appier.OperationalError(
-                message="No pickup found for barcode '%s'" % barcode
+                message="No pickup found for barcode '%s'" % (barcode or "").strip()
             )
         pickup.receive_s()
         return pickup
+
+    @classmethod
+    def find_barcode(cls, barcode):
+        """
+        Finds the pickup of the provided barcode, as scanned from its
+        tag or a document of it, either the identifier of its Omni
+        transfer, the reference of its order or the QR code of the
+        transport slip of its transfer (by its ATCUD).
+
+        :type barcode: String
+        :param barcode: The scanned barcode (or QR code).
+        :rtype: Pickup
+        :return: The pickup of the barcode, or none in case no pickup
+        is found for it.
+        """
+
+        from . import order
+
+        barcode = (barcode or "").strip()
+        if not barcode:
+            return None
+        match = QR_CODE_REGEX.match(barcode)
+        if match:
+            return cls.get(atcud=match.group(1), raise_e=False)
+        pickup = cls.get(transfer_code=barcode, raise_e=False)
+        if pickup:
+            return pickup
+        _order = order.Order.get(reference=barcode, raise_e=False)
+        return cls.get(order=_order.id, raise_e=False) if _order else None
+
+    @classmethod
+    def statuses(cls, stage):
+        """
+        The statuses of the pickups of the provided stage, none in case
+        the stage is not a known one.
+
+        :type stage: String
+        :param stage: The name of the stage (eg: to_prepare).
+        :rtype: tuple
+        :return: The statuses of the pickups of the stage.
+        """
+
+        return dict(cls.STAGES).get(stage, ())
 
     @classmethod
     def _generate_code(cls):
@@ -483,6 +556,95 @@ class Pickup(base.BudyBase):
         )
         self._close("canceled")
 
+    @appier.operation(name="Print Tag")
+    def print_tag_s(self):
+        """
+        Prints the tag of the pickup through Colony Print, in the label
+        printer of the store that packs its parcel (the source store, or
+        the pickup store itself for an in-store reservation), as set in
+        the meta of the store (`print_node` and `print_printer`).
+
+        :rtype: Dictionary
+        :return: The print job, as created by Colony Print.
+        """
+
+        _store = self.packer
+        appier.verify(_store, message="No source store defined for pickup")
+        appier.verify(
+            _store.print_node, message="No printer set for store '%s'" % _store.name
+        )
+        data_b64 = appier.legacy.str(base64.b64encode(self.tag_xmpl()))
+        name = "pickup %s" % self.order.reference
+        api = self.owner.get_colony_print_api()
+        if _store.print_printer:
+            job = api.print_printer_node(
+                _store.print_node,
+                printer=_store.print_printer,
+                data_b64=data_b64,
+                name=name,
+                format="xmpl",
+            )
+        else:
+            job = api.print_default_node(
+                _store.print_node, data_b64=data_b64, name=name, format="xmpl"
+            )
+        self.print_date = time.time()
+        self.save()
+        return job
+
+    def tag_items(self):
+        """
+        The items of the tag of the pickup, one per line of its order,
+        each with the code of its barcode: its UPC-A code when valid, the
+        Code 128 of its SKU (or product ID) otherwise.
+
+        :rtype: list
+        :return: The items of the tag, each with its description, size,
+        quantity, code and if the code is an UPC-A one.
+        """
+
+        from .. import barcode
+
+        items = []
+        for line in self.order.lines:
+            product = line.product
+            is_upca = barcode.is_upca(product.upc)
+            items.append(
+                dict(
+                    description=product.short_description,
+                    size=line.size_s,
+                    quantity=line.quantity,
+                    code=product.upc if is_upca else product.sku or product.product_id,
+                    upca=is_upca,
+                )
+            )
+        return items
+
+    def tag_xmpl(self):
+        """
+        Builds the tag of the pickup as an XMPL document, the format
+        that Colony Print nodes print on any printer (converted into
+        Binie), a 100 x 150 mm label with its barcodes as images.
+
+        :rtype: String
+        :return: The XMPL document of the tag, encoded in UTF-8.
+        """
+
+        items = self.tag_items()
+        for item in items:
+            item["barcode"] = self._barcode_png(
+                item["code"], upca=item["upca"], height=36
+            )
+        contents = self.owner.template(
+            "report/tag.xml.tpl",
+            pickup=self,
+            order=self.order,
+            items=items,
+            transfer_barcode=self._barcode_png(self.transfer_code),
+            order_barcode=self._barcode_png(self.order.reference),
+        )
+        return appier.legacy.bytes(contents, encoding="utf-8", force=True)
+
     def notify_s(self, name, *args, **kwargs):
         pickup = self.reload(map=True)
         order = self.order.reload(map=True)
@@ -541,6 +703,26 @@ class Pickup(base.BudyBase):
         return due[-1]
 
     @property
+    def stage(self):
+        for stage, statuses in self.__class__.STAGES:
+            if self.status in statuses:
+                return stage
+        return None
+
+    @property
+    def packer(self):
+        """
+        The store that packs the parcel of the pickup, the one that
+        sends it (its source), the pickup store itself for an in-store
+        reservation, where its tag is printed.
+
+        :rtype: Store
+        :return: The store that packs the parcel of the pickup.
+        """
+
+        return self.source
+
+    @property
     def is_expired(self):
         if not self.status == "ready" or not self.deadline:
             return False
@@ -551,6 +733,18 @@ class Pickup(base.BudyBase):
         _store = store.Store.get(id=id, raise_e=False)
         appier.verify(_store, message="No store found for ID '%s'" % id)
         return _store
+
+    def _barcode_png(self, value, upca=False, height=60):
+        from .. import barcode
+
+        if not value:
+            return None
+        try:
+            modules = barcode.upca(value) if upca else barcode.code128(value)
+        except ValueError:
+            return None
+        data = barcode.to_png(modules, height=height, scale=2)
+        return appier.legacy.str(base64.b64encode(data))
 
     def _source(self):
         """
