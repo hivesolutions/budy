@@ -25,6 +25,35 @@ const ROUTES: Record<string, unknown> = {
     ],
     "/api/admin/models/store": [],
     "/api/orders/count": { count: 1 },
+    "/api/pickups": { total: 0, pickups: [] },
+    "/api/pickups/count": {
+        to_source: 0,
+        to_dispatch: 0,
+        in_transit: 0,
+        to_prepare: 0,
+        ready: 1,
+        collected: 0,
+        closed: 0,
+        active: 1,
+        overdue: 0,
+        all: 1,
+        shop: null
+    },
+    "/api/pickups/7": {
+        id: 7,
+        status: "ready",
+        stage: "ready",
+        overdue: false,
+        order: { id: 2, reference: "BD-000002", status: "paid", total: 10 },
+        store: { id: 1, name: "Norte" },
+        source: null,
+        created: NOW - 60,
+        notifications: [],
+        items: [],
+        events: [],
+        printer: false,
+        time: NOW
+    },
     "/api/admin/ping": { time: NOW }
 };
 
@@ -85,6 +114,24 @@ describe("AppTest", () => {
             screen.getByRole("navigation", { name: "Breadcrumb" }).textContent
         ).toBe("StoreOrders2");
         expect(screen.getByRole("heading", { name: "BD-000002" })).toBeTruthy();
+    });
+
+    test("test_render_pickups", async () => {
+        await renderApp("/pickups");
+        expect(
+            screen.getByRole("navigation", { name: "Breadcrumb" }).textContent
+        ).toBe("StoreStore pickups");
+        expect(
+            screen.getByRole("heading", { name: "Store pickups" })
+        ).toBeTruthy();
+        cleanup();
+
+        await renderApp("/pickups/7");
+        expect(
+            screen.getByRole("navigation", { name: "Breadcrumb" }).textContent
+        ).toBe("StoreStore pickups7");
+        expect(screen.getByRole("heading", { name: "BD-000002" })).toBeTruthy();
+        expect(calls("/api/pickups/7")).toBe(1);
     });
 
     test("test_render_login", async () => {

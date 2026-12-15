@@ -116,11 +116,51 @@ const Change: FC<{ current: number; previous: number }> = ({
     );
 };
 
+/**
+ * A queue of the work that needs action, its count (none while it's
+ * not known) and the page that lists its items.
+ */
+const QueueItem: FC<{
+    count?: number;
+    title: string;
+    text: string;
+    path: string;
+}> = ({ count, title, text, path }) => (
+    <li className="home-queue">
+        <span
+            className={
+                count
+                    ? "home-queue-count home-queue-count-active"
+                    : "home-queue-count"
+            }
+        >
+            {count === undefined ? "-" : formatCount(count)}
+        </span>
+        <span className="home-queue-text">
+            <span className="home-queue-title">{title}</span>
+            <span className="home-queue-description">{text}</span>
+        </span>
+        <Link
+            to={path}
+            style={[
+                "button",
+                "button-secondary",
+                "button-sm",
+                "home-queue-link"
+            ]}
+            aria-label={`View ${title.toLowerCase()}`}
+        >
+            View
+        </Link>
+    </li>
+);
+
 export const Home: FC = () => {
     const api = useAPI();
     const navigate = useNavigate();
     const [now] = useState(() => Date.now() / 1000);
     const [counts, setCounts] = useState<Map<OrderTab, number>>(new Map());
+    const [pickups, setPickups] = useState<number | null>(null);
     const [orders, setOrders] = useState<Order[]>([]);
     const [addresses, setAddresses] = useState<Map<number, Address>>(new Map());
     const [stores, setStores] = useState<Map<number, Store>>(new Map());
@@ -148,6 +188,12 @@ export const Home: FC = () => {
                 )
             )
         );
+
+        // the store pickups that need action, the ones of the shop of
+        // the account for a shop account (as counted by the server)
+        api.countPickups()
+            .then((data) => setPickups(data.active))
+            .catch(() => setPickups(null));
 
         // the figures are the ones of the orders paid in the last day,
         // compared with the ones paid in the day before it, both summed
@@ -263,44 +309,21 @@ export const Home: FC = () => {
                     style={["home-todo"]}
                 >
                     <ul className="home-queues">
-                        {QUEUES.map((queue) => {
-                            const count = counts.get(queue.tab);
-                            return (
-                                <li key={queue.tab} className="home-queue">
-                                    <span
-                                        className={
-                                            count
-                                                ? "home-queue-count home-queue-count-active"
-                                                : "home-queue-count"
-                                        }
-                                    >
-                                        {count === undefined
-                                            ? "-"
-                                            : formatCount(count)}
-                                    </span>
-                                    <span className="home-queue-text">
-                                        <span className="home-queue-title">
-                                            {queue.title}
-                                        </span>
-                                        <span className="home-queue-description">
-                                            {queue.text}
-                                        </span>
-                                    </span>
-                                    <Link
-                                        to={`/orders?tab=${queue.tab}`}
-                                        style={[
-                                            "button",
-                                            "button-secondary",
-                                            "button-sm",
-                                            "home-queue-link"
-                                        ]}
-                                        aria-label={`View ${queue.title.toLowerCase()}`}
-                                    >
-                                        View
-                                    </Link>
-                                </li>
-                            );
-                        })}
+                        {QUEUES.map((queue) => (
+                            <QueueItem
+                                key={queue.tab}
+                                count={counts.get(queue.tab)}
+                                title={queue.title}
+                                text={queue.text}
+                                path={`/orders?tab=${queue.tab}`}
+                            />
+                        ))}
+                        <QueueItem
+                            count={pickups ?? undefined}
+                            title="Store pickups to work"
+                            text="To source, dispatch, receive, prepare or hand over"
+                            path="/pickups"
+                        />
                     </ul>
                 </Panel>
                 <DataTable

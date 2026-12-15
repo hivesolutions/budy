@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 * Store pickups run by budy, sourcing the items from the stock of the shops, with optional Omni transfers, printable tags with barcodes, scanning on arrival, hand-over by code, reminders and expiry - [#57](https://github.com/hivesolutions/budy/issues/57)
-* Pickup tags printed straight to the label printers of the shops through Colony Print, and shop accounts limited to the pickups of their shop - [#59](https://github.com/hivesolutions/budy/issues/59)
+* Store pickups in the admin, with a board of their stages, a tracking page per pickup, barcode scanning, tags printed straight to the label printers of the shops and shop accounts limited to their own pickups - [#59](https://github.com/hivesolutions/budy/issues/59)
 
 ### Changed
 

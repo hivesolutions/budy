@@ -15,7 +15,7 @@ import {
 } from "ionicons/icons";
 
 import { useAPI } from "../../../hooks";
-import { Address, Order, OrderLine, Product } from "../../../api/budy";
+import { Address, Order, OrderLine, Pickup, Product } from "../../../api/budy";
 import { Icon, Link, Status, Tag } from "../../atoms";
 import {
     ContentHeader,
@@ -31,6 +31,7 @@ import {
     formatDate,
     formatMoney,
     formatName,
+    formatPickupStatus,
     formatQuantity,
     formatTimestamp,
     orderCustomer,
@@ -163,6 +164,7 @@ export const OrderShow: FC = () => {
     const [neighbours, setNeighbours] = useState<
         [number | null, number | null]
     >([null, null]);
+    const [pickup, setPickup] = useState<Pickup | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
 
@@ -187,8 +189,9 @@ export const OrderShow: FC = () => {
 
             // the previous (older) and next (newer) orders are the
             // closest ones that exist, as orders may be deleted (e.g.
-            // the unpaid ones, by their garbage collection)
-            const [previous, next] = await Promise.all([
+            // the unpaid ones, by their garbage collection), and the
+            // pickup of an order to be picked up at a store, if any
+            const [previous, next, pickups] = await Promise.all([
                 api
                     .listOrders({
                         filters: [`id:lt:${data.id}`],
@@ -202,11 +205,18 @@ export const OrderShow: FC = () => {
                         sort: "id:ascending",
                         limit: 1
                     })
-                    .catch(() => [])
+                    .catch(() => []),
+                data.store
+                    ? api
+                          .listPickups({ stage: "all", order: data.id })
+                          .then((data) => data.pickups)
+                          .catch(() => [])
+                    : []
             ]);
             if (fetch.current !== current) return;
             setOrder(data);
             setNeighbours([previous[0]?.id ?? null, next[0]?.id ?? null]);
+            setPickup(pickups[0] ?? null);
             setLoading(false);
         } catch (err) {
             if (fetch.current !== current) return;
@@ -611,7 +621,25 @@ export const OrderShow: FC = () => {
                             title={store ? "Store pickup" : "Delivery"}
                         >
                             {store ? (
-                                store
+                                <>
+                                    <span>{store}</span>
+                                    {pickup && (
+                                        <span className="order-show-inline">
+                                            <Status
+                                                variant={
+                                                    formatPickupStatus(
+                                                        pickup
+                                                    )[1]
+                                                }
+                                            >
+                                                {formatPickupStatus(pickup)[0]}
+                                            </Status>
+                                            <Link to={`/pickups/${pickup.id}`}>
+                                                Open pickup
+                                            </Link>
+                                        </span>
+                                    )}
+                                </>
                             ) : (
                                 <>
                                     <span>CTT</span>

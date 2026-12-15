@@ -97,7 +97,7 @@ Each store is mapped through its meta: `omni_id` (the object ID of its Omni stor
 
 ## Admin UI
 
-A React-based admin interface is available under `frontends/admin/` for running the store day to day, starting with the orders that need action and their pages. It's built with the components of the [Colony Print](https://github.com/hivesolutions/colony-print) admin.
+A React-based admin interface is available under `frontends/admin/` for running the store day to day, starting with the orders that need action and their pages, and the store pickups run by Budy. It's built with the components of the [Colony Print](https://github.com/hivesolutions/colony-print) admin.
 
 ```bash
 cd frontends/admin
@@ -108,6 +108,8 @@ npm run build
 The built assets are output to `src/budy/static/admin-ui/` and served at `/admin-ui` when the server is running, next to the current admin and signing in with its administrator accounts. The Docker image builds them on its own, as does the release of the package to PyPI.
 
 The counts of its lists come from `GET /api/orders/count`, which takes the same filters as the lists of the admin API (e.g. `find_d=status:equals:paid`), and the figures of its home from `GET /api/orders/figures`, which sums the orders paid in a period of a month at most (`start` and `end`, in seconds) that were not canceled nor returned, with their sales per currency. Both require an administrator and apply the views of the roles of the account, as the lists do.
+
+The store pickups are served by `/api/pickups`, as a board of the stages that need work and a list per stage, with the page of each pickup, its actions (from the dispatch to the hand-over by code) and the printing of its tag through Colony Print, or as a PDF when the shop has no label printer. A shop account (an administrator with a `store` in its meta) only sees and works the pickups of its shop. The barcodes of the tags, of the orders and of the transport slips are read by the scanners anywhere in the pages of the pickups, with no field to be focused, opening their pickup and receiving the parcels that arrive at the shop.
 
 Its unit tests (under `frontends/admin/react/test/`) run with [Vitest](https://vitest.dev/), with their coverage measured by its `--coverage` option. They require Node.js 22.22 (or 24.15) and newer, as Vitest and jsdom do, and run on every push in the `Admin Workflow`.
 

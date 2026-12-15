@@ -1,0 +1,300 @@
+.pickups-list {
+    display: flex;
+    flex-direction: column;
+}
+
+.pickups-list-viewing {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--color-gray-500);
+}
+
+.pickups-list-viewing strong {
+    font-weight: 500;
+    color: var(--color-gray-900);
+}
+
+.pickups-list-select {
+    height: 30px;
+    padding: 0 8px;
+    border: 1px solid var(--color-gray-200);
+    border-radius: var(--radius-sm);
+    background-color: var(--color-white);
+    font-family: var(--font-family);
+    font-size: 12.5px;
+    color: var(--color-gray-900);
+}
+
+.pickups-list-scanner {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.pickups-list-code {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.pickups-list-code-input {
+    width: 200px;
+    height: 30px;
+    font-family: var(--font-family-mono);
+    font-size: 12.5px;
+}
+
+.pickups-list-ready {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: var(--radius-sm);
+    background-color: var(--color-success-50);
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    color: var(--color-success-700);
+}
+
+.pickups-list-scan-error {
+    position: absolute;
+    top: 100%;
+    right: 0;
+    margin-top: 4px;
+    font-size: 12px;
+    white-space: nowrap;
+    color: var(--color-error-700);
+}
+
+.pickups-list-notice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 16px;
+    padding: 10px 14px;
+    border: 1px solid var(--color-success-500);
+    border-radius: var(--radius-md);
+    background-color: var(--color-success-50);
+    font-size: 13px;
+    color: var(--color-success-700);
+}
+
+.pickups-list-notice-warning {
+    border-color: var(--color-warning-400);
+    background-color: var(--color-warning-50);
+    color: var(--color-warning-700);
+}
+
+.pickups-list-notice a {
+    color: inherit;
+    font-weight: 500;
+}
+
+.pickups-list-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--color-gray-200);
+}
+
+.pickups-list-search {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: 0 1 280px;
+    margin: 6px 0;
+}
+
+.pickups-list-search > .icon {
+    position: absolute;
+    left: 10px;
+    z-index: 1;
+    color: var(--color-gray-500);
+    pointer-events: none;
+}
+
+.pickups-list-search .text-input-container {
+    flex: 1;
+}
+
+.pickups-list-query {
+    height: 34px;
+    padding-left: 30px;
+    border-color: var(--color-gray-200);
+    background-color: var(--color-gray-50);
+}
+
+.pickups-list-board {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(180px, 1fr));
+    gap: 12px;
+    padding: 16px;
+    overflow-x: auto;
+    background-color: var(--color-gray-25);
+}
+
+.pickups-list-column {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.pickups-list-column-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.pickups-list-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.pickups-list-card {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: 10px 12px;
+    border: 1px solid var(--color-gray-200);
+    border-radius: var(--radius-md);
+    background-color: var(--color-white);
+    box-shadow: var(--shadow-xs);
+    font-size: 13px;
+}
+
+.pickups-list-card-selected {
+    border-color: var(--color-primary-400);
+    box-shadow: 0 0 0 1px var(--color-primary-400);
+}
+
+.pickups-list-card-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 2px;
+}
+
+.pickups-list-card .button,
+.pickups-list-card-action {
+    margin-top: 6px;
+    font-size: 12.5px;
+}
+
+.pickups-list-none {
+    padding: 8px 0;
+    font-size: 12.5px;
+    color: var(--color-gray-400);
+}
+
+.pickups-list-more {
+    align-self: flex-start;
+    padding: 2px 0;
+    border: none;
+    background: none;
+    font-family: var(--font-family);
+    font-size: 12.5px;
+    color: var(--color-primary-600);
+    cursor: pointer;
+}
+
+.pickups-list-id,
+.pickups-list-id:hover {
+    font-family: var(--font-family-mono);
+    font-size: 12.5px;
+    font-weight: 500;
+}
+
+.pickups-list-customer {
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.pickups-list-stack {
+    display: inline-flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.pickups-list-detail {
+    font-family: var(--font-family-mono);
+    font-size: 11px;
+    color: var(--color-gray-500);
+    white-space: nowrap;
+}
+
+.pickups-list-footer {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    font-size: 12.5px;
+}
+
+.pickups-list-bulk {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.pickups-list-pages {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--font-family-mono);
+    font-size: 12px;
+}
+
+.pickups-list-page {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border: 1px solid var(--color-gray-200);
+    border-radius: var(--radius-sm);
+    background-color: var(--color-white);
+    color: var(--color-gray-700);
+    cursor: pointer;
+}
+
+.pickups-list-page:hover:not(:disabled) {
+    background-color: var(--color-gray-50);
+}
+
+.pickups-list-page:disabled {
+    color: var(--color-gray-300);
+    cursor: default;
+}
+
+@media (max-width: 768px) {
+    .pickups-list-filters {
+        padding: 0;
+        border-bottom: none;
+    }
+
+    .pickups-list-search {
+        flex: 1 1 100%;
+    }
+
+    .pickups-list-board {
+        grid-template-columns: repeat(5, 240px);
+        padding: 12px 0;
+    }
+}
