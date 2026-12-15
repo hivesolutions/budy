@@ -112,6 +112,122 @@ export interface Figures {
     sales: SalesFigures[];
 }
 
+export interface PickupStore {
+    id: number;
+    name: string;
+}
+
+export interface PickupOrder {
+    id: number;
+    reference: string;
+    email?: string | null;
+    customer?: string | null;
+    status: string;
+    total: number;
+    currency?: string | null;
+    quantity?: number | null;
+    date?: number | null;
+}
+
+export interface PickupEvent {
+    status: string;
+    timestamp: number;
+}
+
+export interface Pickup {
+    id: number;
+    status: string;
+    stage: string | null;
+    mode?: string | null;
+    overdue: boolean;
+    reminder?: string | null;
+    order: PickupOrder;
+    store: PickupStore;
+    source?: PickupStore | null;
+    transfer_code?: string | null;
+    transport_slip?: string | null;
+    atcud?: string | null;
+    return_code?: string | null;
+    created: number;
+    dispatch_date?: number | null;
+    receive_date?: number | null;
+    ready_date?: number | null;
+    collect_date?: number | null;
+    deadline?: number | null;
+    print_date?: number | null;
+    notifications: string[];
+}
+
+export interface PickupItem {
+    description?: string | null;
+    sku?: string | null;
+    size?: string | null;
+    quantity: number;
+    price?: number | null;
+    total?: number | null;
+    stock_here?: number | null;
+    stock_source?: number | null;
+}
+
+export interface PickupDetail extends Pickup {
+    items: PickupItem[];
+    events: PickupEvent[];
+    phone?: string | null;
+    printer: boolean;
+    time: number;
+}
+
+export interface PickupList {
+    total: number;
+    pickups: Pickup[];
+}
+
+export interface PickupCounts {
+    to_source: number;
+    to_dispatch: number;
+    in_transit: number;
+    to_prepare: number;
+    ready: number;
+    collected: number;
+    closed: number;
+    active: number;
+    overdue: number;
+    all: number;
+    shop: PickupStore | null;
+}
+
+export interface PickupListOptions {
+    stage?: string;
+    query?: string;
+    store?: number | null;
+    order?: number;
+    skip?: number;
+    limit?: number;
+}
+
+export type PickupAction =
+    | "dispatch"
+    | "sync"
+    | "receive"
+    | "ready"
+    | "remind"
+    | "confirm"
+    | "assign"
+    | "expire"
+    | "cancel";
+
+export interface ScanResult {
+    action: "received" | "opened";
+    pickup: Pickup;
+}
+
+export interface PrintResult {
+    id: number;
+    printed: boolean;
+    job?: string | null;
+    message?: string;
+}
+
 export interface ListOptions {
     filters?: string[];
     query?: string;
@@ -254,6 +370,88 @@ export class BudyAPI {
         return (await response.json()) as Store[];
     }
 
+    /**
+     * Retrieves the pickups of a stage (the active ones by default),
+     * of a store (ignored for a shop account, always its own store)
+     * or of an order, matching the query (the reference or email of
+     * an order or the transfer of a pickup), with their total.
+     */
+    async listPickups(options: PickupListOptions = {}): Promise<PickupList> {
+        const params = new URLSearchParams();
+        if (options.stage) params.set("stage", options.stage);
+        if (options.query) params.set("query", options.query);
+        if (options.store) params.set("store", String(options.store));
+        if (options.order) params.set("order", String(options.order));
+        if (options.skip) params.set("skip", String(options.skip));
+        if (options.limit !== undefined) {
+            params.set("limit", String(options.limit));
+        }
+        const response = await this._fetch(`/api/pickups?${params}`);
+        return (await response.json()) as PickupList;
+    }
+
+    /**
+     * Counts the pickups of every stage, of a store (or of the store of
+     * a shop account, returned with the counts), for the tabs.
+     */
+    async countPickups(store?: number | null): Promise<PickupCounts> {
+        const params = new URLSearchParams();
+        if (store) params.set("store", String(store));
+        const response = await this._fetch(`/api/pickups/count?${params}`);
+        return (await response.json()) as PickupCounts;
+    }
+
+    async getPickup(id: string | number): Promise<PickupDetail> {
+        const response = await this._fetch(
+            `/api/pickups/${encodeURIComponent(id)}`
+        );
+        return (await response.json()) as PickupDetail;
+    }
+
+    /**
+     * Runs an action of a pickup (e.g. dispatch, or confirm with the
+     * code of the hand-over), returning the pickup as it ends up.
+     */
+    async actPickup(
+        id: number,
+        action: PickupAction,
+        params: Record<string, unknown> = {}
+    ): Promise<PickupDetail> {
+        const response = await this._post(
+            `/api/pickups/${id}/${action}`,
+            params
+        );
+        return (await response.json()) as PickupDetail;
+    }
+
+    /**
+     * Resolves a scanned barcode (the tag of a parcel, an order or the
+     * QR code of a transport slip) into its pickup, receiving its parcel
+     * when it's in transit to the store that scans it.
+     */
+    async scanPickup(barcode: string): Promise<ScanResult> {
+        const response = await this._post("/api/pickups/scan", { barcode });
+        return (await response.json()) as ScanResult;
+    }
+
+    /**
+     * Prints the tags of the pickups through Colony Print, in the label
+     * printers of the stores that pack them, with a result per pickup.
+     */
+    async printTags(ids: number[]): Promise<PrintResult[]> {
+        const response = await this._post("/api/pickups/print", { ids });
+        const data = (await response.json()) as { results: PrintResult[] };
+        return data.results;
+    }
+
+    /**
+     * The address of the PDF of the tags of the pickups, rendered at
+     * the size of the label, as the fallback of their printing.
+     */
+    tagsPdfUrl(ids: number[]): string {
+        return `${this.baseUrl}/api/pickups/tags.pdf?ids=${ids.join(",")}`;
+    }
+
     async ping(): Promise<PingResponse> {
         const response = await this._fetch("/api/admin/ping");
         return (await response.json()) as PingResponse;
@@ -282,6 +480,14 @@ export class BudyAPI {
         }
         if (options.sort) params.set("sort", options.sort);
         return params.toString();
+    }
+
+    async _post(path: string, data: unknown): Promise<Response> {
+        return this._fetch(path, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(data)
+        });
     }
 
     async _fetch(path: string, options?: RequestInit): Promise<Response> {
