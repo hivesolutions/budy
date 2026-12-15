@@ -9,16 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+*
+
+### Changed
+
+*
+
+### Fixed
+
+*
+
+## [0.19.0] - 2026-12-15
+
+### Added
+
 * New admin with the sales of the last day, the orders that need action, the products low on stock, the orders list with its tabs and search, and the order page - [#55](https://github.com/hivesolutions/budy/issues/55)
 * Order counts and daily sales figures for the administrators, through the API - [#55](https://github.com/hivesolutions/budy/issues/55)
 
 ### Changed
 
 * Faster counts of the paid orders not yet in Omni, as shown in the new admin
-
-### Fixed
-
-*
 
 ## [0.18.5] - 2026-12-09
 
