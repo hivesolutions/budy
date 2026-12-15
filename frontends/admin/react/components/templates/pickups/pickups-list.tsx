@@ -313,21 +313,27 @@ export const pickupColumns = (
 ];
 
 /**
- * Collects the messages of the actions that failed, as the actions
- * on the selected pickups run one by one, the failure of one of them
- * not stopping the others.
+ * Runs an action on each of the pickups, one by one, the failure of
+ * one of them not stopping the others, returning the pickups it was
+ * run on and the failures, each one with the order of its pickup.
  */
-const runAll = async (
-    ids: number[],
-    run: (id: number) => Promise<unknown>
-): Promise<string[]> => {
+export const runAll = async (
+    pickups: Pickup[],
+    run: (pickup: Pickup) => Promise<unknown>
+): Promise<{ done: Pickup[]; failures: string[] }> => {
+    const done: Pickup[] = [];
     const failures: string[] = [];
-    for (const id of ids) {
-        await run(id).catch((err) =>
-            failures.push(err instanceof Error ? err.message : "Request failed")
-        );
+    for (const pickup of pickups) {
+        try {
+            await run(pickup);
+            done.push(pickup);
+        } catch (err) {
+            const message =
+                err instanceof Error ? err.message : "Request failed";
+            failures.push(`${pickup.order.reference}: ${message}`);
+        }
     }
-    return failures;
+    return { done: done, failures: failures };
 };
 
 export const PickupsList: FC = () => {
@@ -494,17 +500,20 @@ export const PickupsList: FC = () => {
     );
     const dispatch = () =>
         runSelected(async () => {
-            const ids = dispatchable.map((pickup) => pickup.id);
-            const failures = await runAll(ids, (id) =>
-                api.actPickup(id, "dispatch")
+            // only the parcels dispatched have their tags printed, as
+            // the others are not to be packed
+            const { done, failures } = await runAll(dispatchable, (pickup) =>
+                api.actPickup(pickup.id, "dispatch")
             );
             if (failures.length) setFailure(failures.join(", "));
+            if (!done.length) return;
+            const ids = done.map((pickup) => pickup.id);
             setOutcome(await printPickups(api, ids));
         });
-    const markReady = (ids: number[]) =>
+    const markReady = (pickups: Pickup[]) =>
         runSelected(async () => {
-            const failures = await runAll(ids, (id) =>
-                api.actPickup(id, "ready")
+            const { failures } = await runAll(pickups, (pickup) =>
+                api.actPickup(pickup.id, "ready")
             );
             if (failures.length) setFailure(failures.join(", "));
         });
@@ -571,7 +580,7 @@ export const PickupsList: FC = () => {
                     variant="secondary"
                     size="sm"
                     disabled={busy}
-                    onClick={() => markReady([pickup.id])}
+                    onClick={() => markReady([pickup])}
                 >
                     Mark ready
                 </Button>
@@ -615,9 +624,7 @@ export const PickupsList: FC = () => {
                         variant="secondary"
                         size="sm"
                         disabled={busy}
-                        onClick={() =>
-                            markReady(preparable.map((pickup) => pickup.id))
-                        }
+                        onClick={() => markReady(preparable)}
                     >
                         Mark ready
                     </Button>

@@ -16,7 +16,8 @@ import {
     PAGE_SIZE,
     PickupsList,
     PrintNotice,
-    printPickups
+    printPickups,
+    runAll
 } from "../../../../components/templates/pickups/pickups-list";
 import { SEARCH_DELAY } from "../../../../components/templates/orders/orders-list";
 
@@ -333,6 +334,27 @@ describe("PickupsListTest", () => {
         expect(state).toEqual({ list: "/pickups", scan: "opened" });
     });
 
+    test("test_run_all", async () => {
+        // the action runs on every pickup, the failures (named by the
+        // orders of their pickups) not stopping the others
+        const first = mockPickup({ id: 7 });
+        const second = mockPickup({
+            id: 8,
+            order: { ...mockPickup({}).order, reference: "BD-000008" }
+        });
+        const third = mockPickup({ id: 9 });
+        const run = vi
+            .fn()
+            .mockResolvedValueOnce({})
+            .mockRejectedValueOnce(new Error("Invalid status"))
+            .mockResolvedValueOnce({});
+        expect(await runAll([first, second, third], run)).toEqual({
+            done: [first, third],
+            failures: ["BD-000008: Invalid status"]
+        });
+        expect(run).toHaveBeenCalledTimes(3);
+    });
+
     test("test_render", async () => {
         const { container } = await renderList();
         expect(
@@ -599,8 +621,10 @@ describe("PickupsListTest", () => {
                 screen.getByRole("button", { name: "Dispatch and print" })
             );
         });
-        expect(screen.getByText("Already sent")).toBeTruthy();
-        expect(api.printTags).toHaveBeenCalledWith([7]);
+        expect(screen.getByText("BD-000007: Already sent")).toBeTruthy();
+
+        // the tags of the parcels not dispatched are not printed
+        expect(api.printTags).not.toHaveBeenCalled();
     });
 
     test("test_mark_ready", async () => {
@@ -625,7 +649,7 @@ describe("PickupsListTest", () => {
             );
         });
         expect(api.actPickup).toHaveBeenCalledWith(9, "ready");
-        expect(screen.getByText("Request failed")).toBeTruthy();
+        expect(screen.getByText("BD-000009: Request failed")).toBeTruthy();
     });
 
     test("test_print_tags", async () => {
