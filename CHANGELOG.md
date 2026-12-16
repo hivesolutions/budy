@@ -9,11 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-* Optional shared code to authenticate the Easypay payment notifications
+*
 
 ### Changed
 
 *
+
+### Fixed
+
+*
+
+## [0.20.0] - 2026-12-16
+
+### Added
+
+* Optional shared code to authenticate the Easypay payment notifications
 
 ### Fixed
 
