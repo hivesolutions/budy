@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-*
+* Optional shared code to authenticate the Easypay payment notifications
 
 ### Changed
 
@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-*
+* Easypay payment notifications marking an order as paid without Easypay confirming the payment, through Easypay API 0.3.12
+* Malformed Easypay payment notifications failing with a server error, through Easypay API 0.3.12
 
 ## [0.19.0] - 2026-12-15
 

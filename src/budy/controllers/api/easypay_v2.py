@@ -38,6 +38,10 @@ from . import root
 class EasypayV2APIController(root.RootAPIController):
     @appier.route("/api/easypay_v2/generic_notification", "POST", json=True)
     def generic_notification(self):
+        code = self.request.get_header("X-Easypay-Code", None)
+        _code = appier.conf("EASYPAY_CODE", None)
+        if _code and not _code == code:
+            raise appier.SecurityError(message="Mismatch in Easypay code", code=401)
         data = appier.request_json()
         api = budy.Order._get_api_easypay_v2()
         api.notify_payment(data)
