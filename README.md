@@ -51,10 +51,10 @@ Code coverage of at least 75% of the code base should be considered a priority.
 
 ### Headless
 
-| Name                  | Type  | Description                                                                                                                                                                                                     |
-| --------------------- | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **BUDY_HEADLESS_URL** | `str` | The base URL of the Headless service used to render the inventory report into a PDF document (defaults to `https://headless.bemisc.com`).                                                                       |
-| **BUDY_HEADLESS_KEY** | `str` | The shared key used to authenticate with the Headless service when requesting the PDF rendering of the inventory report, required for the `/api/orders/inventory.pdf` endpoint to operate (defaults to `None`). |
+| Name                  | Type  | Description                                                                                                                                                                                                                                                                     |
+| --------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **BUDY_HEADLESS_URL** | `str` | The base URL of the Headless service used to render the inventory report and the tags of the pickups into PDF documents (defaults to `https://headless.bemisc.com`).                                                                                                            |
+| **BUDY_HEADLESS_KEY** | `str` | The shared key used to authenticate with the Headless service when requesting the PDF rendering of the inventory report and of the tags of the pickups, required for the `/api/orders/inventory.pdf` and `/api/pickups/<id>/tag.pdf` endpoints to operate (defaults to `None`). |
 
 ### Omni Bot
 
@@ -76,13 +76,16 @@ Code coverage of at least 75% of the code base should be considered a priority.
 | **TRACKING_BOT_ENABLED** | `bool` | If the Tracking bot should be enabled at startup.                                 |
 | **TRACKING_BOT_WINDOW**  | `int`  | The window (in seconds) to look back in terms of orders (older orders tolerance). |
 
-### Seeplus
+### Pickups
 
-| Name                      | Type  | Description                                                                                   |
-| ------------------------- | ----- | --------------------------------------------------------------------------------------------- |
-| **SEEPLUS_ORIGIN**        | `str` | The origin token to be used in Seeplus integration (defaults to: `63971c5c62bd0a62b956b4f3`). |
-| **SEEPLUS_KEY**           | `str` | If provided offers a way to ensure shared key authentication in Seeplus Webhook update calls. |
-| **SEEPLUS_FULFILMENT_ID** | `int` | The ID of the Store that will be used for the fulfilment of the orders.                       |
+| Name                        | Type    | Description                                                                                                                                                                                                                                                                                                                                                               |
+| --------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **PICKUP_ENABLED**          | `bool`  | If the store pickups of the orders paid from then on should be run by Budy, creating the pickup of every paid order with a store and sourcing its items from the stock of the stores, each store being mapped to its Omni store by the `omni_id` of its meta (defaults to `False`).                                                                                       |
+| **PICKUP_BOT_ENABLED**      | `bool`  | If the Pickup bot should be enabled at startup, sending the reminders of the pickups ready at the stores and expiring the ones not collected in time.                                                                                                                                                                                                                     |
+| **PICKUP_FULFILMENT_STORE** | `int`   | The ID of the Store that dispatches the items of a pickup whose store doesn't hold them all, in case it holds them, the store with the most stock of them dispatching them otherwise (defaults to `None`).                                                                                                                                                                |
+| **PICKUP_TRANSFER**         | `bool`  | If the dispatch of a pickup creates an Omni transfer of its items from the source store to the pickup store (with its transport slip and ATCUD on the tag), for when the sale of the order is made later in the pickup store, instead of the items being just carried to it, as the sale of the order imported into Omni already takes their stock (defaults to `False`). |
+| **PICKUP_WINDOW_DAYS**      | `float` | The number of days a pickup ready at the store waits to be collected before it expires, its items being returned to the source store and its order canceled, to be refunded by hand (defaults to `10`).                                                                                                                                                                   |
+| **PICKUP_REMINDER_DAYS**    | `list`  | The number of days after which the reminder and then the last call of a pickup ready at the store are sent, separated by `;` (defaults to `3;8`).                                                                                                                                                                                                                         |
 
 ## Admin UI
 

@@ -1470,6 +1470,85 @@ class OrderTest(unittest.TestCase):
         finally:
             appier.conf_r("OMNI_BOT_IMPORT")
 
+    def test_mark_paid_s_pickup(self):
+        store = budy.Store(name="store", currency_code="EUR")
+        store.meta = dict(omni_id=10)
+        store.save()
+
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, quantity_hand=5.0
+        )
+        product.meta = dict(object_id=100, stocks=[dict(store_id=10, stock_on_hand=1)])
+        product.save()
+
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
+
+        def create_order(store=None):
+            order = budy.Order()
+            order.save()
+
+            order_line = budy.OrderLine(quantity=1.0)
+            order_line.product = product
+            order_line.save()
+            order.add_line_s(order_line)
+
+            order.shipping_address = address
+            order.billing_address = address
+            order.email = "username@email.com"
+            order.store = store
+            order.save()
+
+            order.pay_s(payment_data=dict(type="simple"), strict=False)
+            return order
+
+        # the store pickups are not run by budy unless enabled, so that
+        # the orders paid until then get no pickup
+        order = create_order(store=store)
+        order.mark_paid_s()
+
+        self.assertEqual(budy.Pickup.count(order=order.id), 0)
+
+        try:
+            appier.conf_s("PICKUP_ENABLED", True)
+
+            order = create_order(store=store)
+            order.mark_paid_s()
+
+            pickup = budy.Pickup.get(order=order.id)
+            self.assertEqual(pickup.store.id, store.id)
+            self.assertEqual(pickup.status, "reserved")
+
+            # an order delivered at home has no pickup
+            order = create_order()
+            order.mark_paid_s()
+
+            self.assertEqual(budy.Pickup.count(order=order.id), 0)
+
+            # a pickup that fails to be created doesn't fail the payment,
+            # as it can then be created by hand
+            def create_s(cls, order):
+                raise appier.OperationalError(message="Pickup failed")
+
+            create_base = budy.Pickup.__dict__["create_s"]
+            budy.Pickup.create_s = classmethod(create_s)
+            try:
+                order = create_order(store=store)
+                order.mark_paid_s()
+            finally:
+                budy.Pickup.create_s = create_base
+
+            self.assertEqual(order.paid, True)
+            self.assertEqual(order.reload().status, "paid")
+            self.assertEqual(budy.Pickup.count(order=order.id), 0)
+        finally:
+            appier.conf_r("PICKUP_ENABLED")
+
     def test_mark_canceled_s(self):
         product = budy.Product(
             short_description="product", gender="Male", price=10.0, quantity_hand=10.0
@@ -2070,113 +2149,50 @@ class OrderTest(unittest.TestCase):
         self.assertEqual(order.paid, True)
         self.assertEqual(order.tracking_number, "TRACK")
 
-    def test_import_seeplus_s(self):
+    def test_create_pickup_s(self):
+        store = budy.Store(name="store", currency_code="EUR")
+        store.save()
+
         product = budy.Product(
-            short_description="product", gender="Male", price=10.0, product_id="P100"
+            short_description="product", gender="Male", price=10.0, quantity_hand=5.0
         )
         product.save()
+
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
 
         order = budy.Order()
         order.save()
 
-        order_line = budy.OrderLine(quantity=2.0)
+        order_line = budy.OrderLine(quantity=1.0)
         order_line.product = product
         order_line.save()
         order.add_line_s(order_line)
 
-        order.paid = True
+        order.shipping_address = address
+        order.billing_address = address
+        order.email = "username@email.com"
+        order.store = store
         order.save()
 
-        payloads = []
+        order.pay_s(payment_data=dict(type="simple"), strict=False)
+        order.mark_paid_s()
 
-        def create_order_rejected(payload):
-            payloads.append(payload)
-            raise appier.HTTPError(
-                appier.legacy.BytesIO(b'{"message": "Unknown product P100"}'),
-                code=400,
-                message="HTTP retrieval problem",
-            )
+        # the pickup of an order paid before the store pickups were run
+        # by budy is created by hand, a single time
+        order.create_pickup_s()
 
-        self.app.seeplus_api = appier.MockObject(create_order=create_order_rejected)
+        pickup = budy.Pickup.get(order=order.id)
+        self.assertEqual(pickup.store.id, store.id)
+        self.assertEqual(pickup.status, "to_source")
 
-        with self.assertRaises(appier.OperationalError) as context:
-            order.import_seeplus_s(fulfilment="F1", delivery="D1", origin="O1")
-
-        self.assertEqual(
-            context.exception.message,
-            'Seeplus rejected the order: {"message": "Unknown product P100"}',
-        )
-        self.assertEqual(len(payloads), 1)
-        self.assertEqual(
-            payloads[0]["products"], [dict(product="P100", qty=2, comment="-")]
-        )
-        self.assertEqual(order.meta.get("seeplus_timestamp", None), None)
-
-        def create_order_empty(payload):
-            raise appier.HTTPError(
-                appier.legacy.BytesIO(b""), code=400, message="HTTP retrieval problem"
-            )
-
-        self.app.seeplus_api = appier.MockObject(create_order=create_order_empty)
-
-        with self.assertRaises(appier.OperationalError) as context:
-            order.import_seeplus_s(fulfilment="F1", delivery="D1", origin="O1")
-
-        self.assertEqual(
-            context.exception.message,
-            "Seeplus rejected the order: [400] HTTP retrieval problem",
-        )
-
-        def create_order_long(payload):
-            raise appier.HTTPError(
-                appier.legacy.BytesIO(b"\xc3\xa9" * 2000),
-                code=400,
-                message="HTTP retrieval problem",
-            )
-
-        self.app.seeplus_api = appier.MockObject(create_order=create_order_long)
-
-        with self.assertRaises(appier.OperationalError) as context:
-            order.import_seeplus_s(fulfilment="F1", delivery="D1", origin="O1")
-
-        self.assertEqual(
-            context.exception.message,
-            "Seeplus rejected the order: " + b"\xc3\xa9".decode("utf-8") * 1000,
-        )
-
-        def create_order_binary(payload):
-            raise appier.HTTPError(
-                appier.legacy.BytesIO(b"\xff\xfe invalid"),
-                code=400,
-                message="HTTP retrieval problem",
-            )
-
-        self.app.seeplus_api = appier.MockObject(create_order=create_order_binary)
-
-        with self.assertRaises(appier.OperationalError) as context:
-            order.import_seeplus_s(fulfilment="F1", delivery="D1", origin="O1")
-
-        self.assertEqual(
-            context.exception.message,
-            "Seeplus rejected the order: "
-            + b"\xef\xbf\xbd\xef\xbf\xbd invalid".decode("utf-8"),
-        )
-        self.assertEqual(order.meta.get("seeplus_timestamp", None), None)
-
-        self.app.seeplus_api = appier.MockObject(
-            create_order=lambda payload: dict(id="S1", status="created")
-        )
-
-        order.import_seeplus_s(fulfilment="F1", delivery="D1", origin="O1")
-
-        self.assertEqual(order.meta["seeplus_id"], "S1")
-        self.assertEqual(order.meta["seeplus_status"], "created")
-        self.assertNotEqual(order.meta.get("seeplus_timestamp", None), None)
-
-        self.assertRaises(
-            appier.OperationalError,
-            lambda: order.import_seeplus_s(fulfilment="F1", delivery="D1", origin="O1"),
-        )
+        self.assertRaises(appier.AssertionError, order.create_pickup_s)
+        self.assertEqual(budy.Pickup.count(order=order.id), 1)
 
     def test__build_notes(self):
         product = budy.Product(short_description="product", gender="Male", price=10.0)

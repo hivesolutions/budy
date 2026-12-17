@@ -3,7 +3,6 @@ omni-api
 stripe-api
 easypay-api
 paypal-api
-seeplus-api
 pillow
 sentry-sdk>=3; python_version >= "3.7"
 opentelemetry-sdk; python_version >= "3.10"
