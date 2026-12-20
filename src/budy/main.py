@@ -106,7 +106,7 @@ class BudyApp(appier.WebApp):
         return self.colony_print_api
 
     def _version(self):
-        return "0.19.0"
+        return "0.20.1"
 
     def _description(self):
         return "Budy"

@@ -615,15 +615,6 @@ class Order(bundle.Bundle):
         order = cls.get(key=key, raise_e=False)
         order.cancel_s(notify=True)
 
-    @classmethod
-    def _is_mongo(cls):
-        # verifies if the data source in use is MongoDB, the only engine for
-        # which the atomic operations of the Omni imports (their lock and
-        # targeted writes) are implemented, the other engines (eg: TinyDB)
-        # using basic implementations through the model API
-        adapter = appier.get_adapter()
-        return isinstance(adapter, appier.MongoAdapter)
-
     def pre_validate(self):
         bundle.Bundle.pre_validate(self)
         if self.is_open():
@@ -2561,21 +2552,3 @@ class Order(bundle.Bundle):
             {"$set": {"omni_lock": 0.0}},
         )
         self.omni_lock = 0.0
-
-    def _set_fields(self, **values):
-        # sets the provided values in the data source entry of the order (and
-        # in the instance), with MongoDB through a targeted update, so that no
-        # other value of the order changed in the meantime (eg: by an admin)
-        # is overwritten, and with any other engine (eg: TinyDB) through the
-        # save of a reloaded order, that may overwrite a change made between
-        # its reload and its save
-        if self.__class__._is_mongo():
-            store = self._get_store()
-            store.update({"_id": self._id}, {"$set": values})
-        else:
-            order = self.reload()
-            for name, value in appier.legacy.iteritems(values):
-                setattr(order, name, value)
-            order.save()
-        for name, value in appier.legacy.iteritems(values):
-            setattr(self, name, value)

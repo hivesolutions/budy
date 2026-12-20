@@ -20,8 +20,7 @@ body {
 }
 
 .tag {
-    height: 150mm;
-    overflow: hidden;
+    min-height: 150mm;
     padding: 4mm 4mm 4mm 4mm;
     page-break-after: always;
     width: 100mm;
@@ -95,7 +94,9 @@ body {
 }
 
 .tag-item {
+    break-inside: avoid;
     padding: 1mm 0mm 1mm 0mm;
+    page-break-inside: avoid;
 }
 
 .tag-item-name {

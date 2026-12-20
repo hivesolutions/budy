@@ -45,7 +45,9 @@ ACTIONS = dict(
     ready=lambda pickup, object: pickup.mark_ready_s(),
     remind=lambda pickup, object: pickup.remind_s(last=bool(object.get("last"))),
     confirm=lambda pickup, object: pickup.confirm_s(object.get("code")),
-    assign=lambda pickup, object: pickup.assign_source_s(int(object.get("store"))),
+    assign=lambda pickup, object: pickup.assign_source_s(
+        budy.Store.get(id=int(object.get("store")))
+    ),
     expire=lambda pickup, object: pickup.expire_s(),
     cancel=lambda pickup, object: pickup.cancel_s(),
 )
