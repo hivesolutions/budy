@@ -301,16 +301,21 @@ class Pickup(base.BudyBase):
 
         appier.verify(order.paid, message="Order is not yet paid")
         appier.verify(order.store, message="No store defined for order")
+
+        # verifies the state of the order as it's stored, not the one of the
+        # provided instance, that may be stale, the order having been changed
+        # in the meantime (eg: imported into Seeplus through another instance)
+        stored = order.reload()
         appier.verify(
-            not order.status in CANCELED_STATUSES + DELIVERED_STATUSES,
-            message="Order is %s" % order.status,
+            not stored.status in CANCELED_STATUSES + DELIVERED_STATUSES,
+            message="Order is %s" % stored.status,
         )
         appier.verify(
             not cls.get(order=order.id, raise_e=False),
             message="Order already has a pickup",
         )
         appier.verify(
-            not order.meta.get("seeplus_timestamp", None),
+            not (stored.meta or dict()).get("seeplus_timestamp", None),
             message="Order already imported in Seeplus",
         )
         pickup = cls(code=cls._generate_code())

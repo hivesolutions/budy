@@ -224,10 +224,13 @@ class PickupTest(unittest.TestCase):
         self.assertRaises(appier.AssertionError, budy.Pickup.create_s, order)
         self.assertEqual(budy.Pickup.count(order=order.id), 1)
 
-        # an order imported into Seeplus is run by it, with no pickup
+        # an order imported into Seeplus is run by it, with no pickup, even
+        # when imported through another (more recent) instance of the order
         order = self._create_order(norte, [(product, 1.0)])
-        order.meta.update(seeplus_id="S1", seeplus_timestamp=time.time())
-        order.save()
+        imported = budy.Order.get(id=order.id)
+        imported.meta.update(seeplus_id="S1", seeplus_timestamp=time.time())
+        imported.save()
+        self.assertEqual(order.meta.get("seeplus_timestamp", None), None)
         self.assertRaises(appier.AssertionError, budy.Pickup.create_s, order)
         self.assertEqual(budy.Pickup.count(order=order.id), 0)
 
