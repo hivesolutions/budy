@@ -56,9 +56,17 @@ class Scheduler(appier.Scheduler):
 
     def tick(self):
         appier.Scheduler.tick(self)
-        self.omni_bot.tick()
-        self.tracking_bot.tick()
-        self.pickup_bot.tick()
+
+        # ticks every bot on its own, so that the failure of a bot (eg: the
+        # Omni bot with Omni unreachable) doesn't keep the following ones
+        # (eg: the reminders and expiry of the pickups) from running
+        for bot in (self.omni_bot, self.tracking_bot, self.pickup_bot):
+            try:
+                bot.tick()
+            except Exception as exception:
+                self.logger.warn(
+                    "Problem ticking %s - %s ..." % (bot.__class__.__name__, exception)
+                )
 
 
 class ImportScheduler(appier.Scheduler):
