@@ -47,6 +47,7 @@ Code coverage of at least 75% of the code base should be considered a priority.
 | **BUDY_3D_ENSURE**         | `bool`  | If the [3-D Secure](https://en.wikipedia.org/wiki/3-D_Secure) mode is enabled, forces all the credit card operations to be performed using the 3-D Secure approach (defaults to `False`).                                                                              |
 | **BUDY_MB_WARNING**        | `float` | The amount of time (in seconds) until a Multibanco reference warning is sent (defaults to `172800`).                                                                                                                                                                   |
 | **BUDY_MB_CANCEL**         | `float` | The amount of time (in seconds) until a Multibanco reference is canceled due to lack of payment (defaults to `259200`).                                                                                                                                                |
+| **EASYPAY_CODE**           | `str`   | If provided offers a way to ensure shared code authentication in Easypay notification calls, using the code set in the Easypay backoffice (defaults to `None`).                                                                                                        |
 
 ### Headless
 
