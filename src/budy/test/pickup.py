@@ -173,6 +173,13 @@ class PickupTest(unittest.TestCase):
         self.assertRaises(appier.AssertionError, budy.Pickup.create_s, order)
         self.assertEqual(budy.Pickup.count(order=order.id), 1)
 
+        # an order imported into Seeplus is run by it, with no pickup
+        order = self._create_order(norte, [(product, 1.0)])
+        order.meta.update(seeplus_id="S1", seeplus_timestamp=time.time())
+        order.save()
+        self.assertRaises(appier.AssertionError, budy.Pickup.create_s, order)
+        self.assertEqual(budy.Pickup.count(order=order.id), 0)
+
     def test_scan(self):
         pickup = self._create_dispatched()
         order = pickup.order

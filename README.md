@@ -95,6 +95,16 @@ Each store is mapped through its meta: `omni_id` (the object ID of its Omni stor
 | **PRINT_BASE_URL** | `str` | The base URL of the Colony Print service that prints the tags of the pickups straight to the label printers of the stores (defaults to `https://print.bemisc.com/`). |
 | **PRINT_KEY**      | `str` | The secret key used to authenticate with the Colony Print service, required to print the tags of the pickups through it (defaults to `None`).                        |
 
+### Seeplus
+
+| Name                      | Type  | Description                                                                                   |
+| ------------------------- | ----- | --------------------------------------------------------------------------------------------- |
+| **SEEPLUS_ORIGIN**        | `str` | The origin token to be used in Seeplus integration (defaults to: `63971c5c62bd0a62b956b4f3`). |
+| **SEEPLUS_KEY**           | `str` | If provided offers a way to ensure shared key authentication in Seeplus Webhook update calls. |
+| **SEEPLUS_FULFILMENT_ID** | `int` | The ID of the Store that will be used for the fulfilment of the orders.                       |
+
+Seeplus and the store pickups run by Budy may be used side by side, as an order is run by one of them only: an order with a pickup in Budy is not imported into Seeplus, and an order imported into Seeplus is given no pickup.
+
 ## Admin UI
 
 A React-based admin interface is available under `frontends/admin/` for running the store day to day, starting with the orders that need action and their pages, and the store pickups run by Budy. It's built with the components of the [Colony Print](https://github.com/hivesolutions/colony-print) admin.
