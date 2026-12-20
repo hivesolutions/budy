@@ -32,6 +32,7 @@ import json
 import time
 import uuid
 import commons
+import datetime
 
 import appier
 import appier_extras
@@ -1364,6 +1365,143 @@ class Order(bundle.Bundle):
         """
 
         pickup.Pickup.create_s(self)
+
+    @appier.operation(
+        name="Import Seeplus",
+        description="""Imports the order into Seeplus, allowing internal
+        stock movement management and in-store fulfilment""",
+        parameters=(
+            ("Fulfilment", "fulfilment", str),
+            ("Delivery", "delivery", str),
+            ("Origin", "origin", str),
+            ("Strict", "strict", bool, True),
+        ),
+        level=2,
+    )
+    def import_seeplus_s(
+        self, fulfilment=None, delivery=None, origin=None, strict=True
+    ):
+        # defaults the origin value to the one present in the global
+        # configuration, expected default behaviour
+        origin = origin or appier.conf("SEEPLUS_ORIGIN", "63971c5c62bd0a62b956b4f3")
+
+        # in case there's no fulfilment defined then the default
+        # store is used to retrieve the fulfilment identifier
+        if not fulfilment:
+            fulfilment_id = appier.conf("SEEPLUS_FULFILMENT_ID", None, cast=int)
+            appier.verify(
+                not fulfilment_id == None, message="No default fulfilment is defined"
+            )
+            fulfilment_store = store.Store.get(id=fulfilment_id)
+            fulfilment = fulfilment_store.meta.get("seeplus_id", None)
+
+        # if no explicit delivery is defined then the store for the
+        # delivery is used to obtain the Seeplus identifier
+        if not delivery:
+            appier.verify(self.store, message="No store defined for order")
+            delivery = self.store.meta.get("seeplus_id", None)
+
+        # ensures that the complete set of required parameters for the
+        # Seeplus import are defined and valid, otherwise an exception
+        # is raised indicating the problem
+        appier.verify(fulfilment, message="No fulfilment is set for order")
+        appier.verify(delivery, message="No delivery is set for order")
+        appier.verify(origin, message="No origin is set for order")
+
+        # obtains the reference to the Seeplus API instance and
+        # validates that the order is ready to be imported
+        api = self.owner.get_seeplus_api()
+        appier.verify(self.paid, message="Order is not yet paid")
+
+        # verifies that the order is not picked up through budy (with a
+        # pickup of its own), as an order is run by either Seeplus or the
+        # store pickups of budy, so that it's never fulfilled twice
+        appier.verify(
+            not pickup.Pickup.get(order=self.id, raise_e=False),
+            message="Order already has a pickup in budy",
+        )
+
+        # verifies if the current order is already "marked" with the
+        # Seeplus import timestamp, if that's the case and the strict mode
+        # is enabled then an operation error is raised
+        seeplus_timestamp = self.meta.get("seeplus_timestamp", None)
+        if strict and seeplus_timestamp:
+            raise appier.OperationalError(message="Order already imported in Seeplus")
+
+        customer = dict()
+        if self.account:
+            customer = dict(code=str(self.account.id), name=self.account.full_name)
+            if self.account.email:
+                customer["email"] = self.account.email
+            if self.account.phone_number:
+                customer["mobile"] = self.account.phone_number
+
+        products = []
+
+        # iterates over the complete set of order lines to set their
+        # values in the product sequence structure for Seeplus
+        for line in self.lines:
+            products.append(
+                dict(
+                    product=line.merchandise.product_id,
+                    qty=int(line.quantity),
+                    comment=line.description or "-",
+                )
+            )
+
+        order_payload = dict(
+            origin=origin,
+            code=self.reference,
+            orderDate=datetime.datetime.utcfromtimestamp(self.created).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            ),
+            customer=customer,
+            products=products,
+            fulfilment=dict(
+                location=fulfilment,
+                expectedAt=datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            ),
+            deliveryPickup=dict(
+                location=delivery,
+                scheduledAt=datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            ),
+            comment=self.description or "-",
+        )
+
+        # imports the order into the Seeplus infrastructure and obtains
+        # the Seeplus version of the order for reference, in case Seeplus
+        # rejects the order the reason it gives is added to the error so
+        # that the problem is visible to whoever runs the import
+        try:
+            order = api.create_order(order_payload)
+        except appier.HTTPError as exception:
+            reason = appier.legacy.u(
+                exception.read(), encoding="utf-8", errors="replace", force=True
+            )
+            reason = (reason or "").strip()[:1000] or str(exception)
+            raise appier.OperationalError(
+                message="Seeplus rejected the order: %s" % reason
+            )
+
+        # captures the timestamp value that is going to be used in the update
+        # operation of the Seeplus system
+        status_timestamp = time.time()
+
+        # sets the initial Seeplus updates sequence with the initial
+        # status update operation, this will be used as a log
+        seeplus_updates = [dict(status=order["status"], timestamp=status_timestamp)]
+
+        # updates the complete set of metadata related with the Seeplus
+        # import operation so that the order is properly "marked" and
+        # the linking can be properly "explorer"
+        self.meta.update(
+            seeplus_id=order["id"],
+            seeplus_status=order["status"],
+            seeplus_timestamp=status_timestamp,
+            seeplus_update=status_timestamp,
+            seeplus_updates=seeplus_updates,
+        )
+        self.save()
 
     @appier.link(name="Report")
     def report_url(self, absolute=False):

@@ -245,6 +245,9 @@ class Pickup(base.BudyBase):
         of the order, sourcing its items from the per-store stock
         of the products (as synced from Omni).
 
+        An order imported into Seeplus has no pickup in budy, as it's
+        run by Seeplus, so that it's never fulfilled twice.
+
         :type order: Order
         :param order: The paid order, with a store, whose pickup is
         going to be created.
@@ -257,6 +260,10 @@ class Pickup(base.BudyBase):
         appier.verify(
             not cls.get(order=order.id, raise_e=False),
             message="Order already has a pickup",
+        )
+        appier.verify(
+            not order.meta.get("seeplus_timestamp", None),
+            message="Order already imported in Seeplus",
         )
         pickup = cls(code=cls._generate_code())
         pickup.order = order

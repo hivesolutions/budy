@@ -58,7 +58,7 @@ class StoreTest(unittest.TestCase):
 
         self.assertEqual(budy.Store.get(id=store.id).omni_id, 57825730)
 
-        store.meta = dict(omni_id=57825730, name="Norte")
+        store.meta = dict(omni_id=57825730, seeplus_id="S1")
         store.save()
 
         self.assertEqual(budy.Store.get(id=store.id).omni_id, 57825730)
