@@ -96,6 +96,18 @@ class PickupBotTest(unittest.TestCase):
         self.assertEqual(budy.Pickup.get(id=failed.id).status, "ready")
         self.assertEqual(budy.Pickup.get(id=expired.id).status, "expired")
 
+    def test_expire_pickups_delivered(self):
+        delivered = self._create_ready(days=11)
+        budy.Order.get(id=delivered.order.id).mark_received_s()
+
+        # a pickup whose order was received in the meantime is left as it
+        # is, as its items are with the customer
+        bot = budy.PickupBot(owner=self.app, enabled=True)
+        bot.expire_pickups()
+
+        self.assertEqual(budy.Pickup.get(id=delivered.id).status, "ready")
+        self.assertEqual(budy.Order.get(id=delivered.order.id).status, "received")
+
     def test_remind_pickups(self):
         first = self._create_ready(days=4)
         last = self._create_ready(days=9)
@@ -137,6 +149,18 @@ class PickupBotTest(unittest.TestCase):
         self.assertEqual(
             budy.Pickup.get(id=reminded.id).notifications,
             ["pickup.ready", "pickup.reminder"],
+        )
+
+    def test_remind_pickups_delivered(self):
+        delivered = self._create_ready(days=4)
+        budy.Order.get(id=delivered.order.id).mark_received_s()
+
+        # neither is a reminder sent for it
+        bot = budy.PickupBot(owner=self.app, enabled=True)
+        bot.remind_pickups()
+
+        self.assertEqual(
+            budy.Pickup.get(id=delivered.id).notifications, ["pickup.ready"]
         )
 
     def _create_ready(self, days=0):

@@ -50,7 +50,7 @@ class PickupBot(base.Bot):
     def expire_pickups(self):
         pickups = budy.Pickup.find_e(status="ready")
         for pickup in pickups:
-            if not pickup.is_expired:
+            if not pickup.is_expired or pickup.is_delivered:
                 continue
             try:
                 pickup.expire_s()
@@ -65,7 +65,7 @@ class PickupBot(base.Bot):
         pickups = budy.Pickup.find_e(status="ready")
         for pickup in pickups:
             reminder = pickup.reminder
-            if not reminder:
+            if not reminder or pickup.is_delivered:
                 continue
             try:
                 pickup.notify_s(reminder)

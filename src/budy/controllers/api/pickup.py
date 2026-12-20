@@ -54,6 +54,14 @@ class PickupAPIController(root.RootAPIController):
             product = line.product
             is_upca = barcode.is_upca(product.upc)
             code = product.upc if is_upca else product.sku or product.product_id
+
+            # the code of a size (a merchandise of its own, the one that is
+            # sourced and sent) is its own one, as the sizes of a product
+            # share the codes of the product, falling back to them otherwise
+            size_code = line.merchandise.product_id if line.size else None
+            if size_code and not size_code == product.product_id:
+                is_upca = False
+                code = size_code
             items.append(
                 dict(
                     description=product.short_description,

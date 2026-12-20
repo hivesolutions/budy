@@ -156,6 +156,57 @@ class PickupTest(unittest.TestCase):
 
         self.assertEqual(pickup.status, "to_source")
 
+    def test_create_disabled(self):
+        norte = self._create_store("norte", 10)
+        sul = self._create_store("sul", 20)
+        este = self._create_store("este", 30)
+        este.enabled = False
+        este.save()
+        product = self._create_product(100, {20: 1, 30: 5})
+        order = self._create_order(norte, [(product, 1.0)])
+
+        # a disabled store is never a source, even with the most stock or
+        # as the fulfilment store
+        try:
+            appier.conf_s("PICKUP_FULFILMENT_STORE", este.id)
+            pickup = budy.Pickup.create_s(order)
+        finally:
+            appier.conf_r("PICKUP_FULFILMENT_STORE")
+
+        self.assertEqual(pickup.source.id, sul.id)
+        self.assertEqual(pickup.status, "to_dispatch")
+
+    def test_create_bot_store(self):
+        norte = self._create_store("norte", 10)
+        warehouse = self._create_store("warehouse", 50)
+        product = self._create_product(100, {20: 1})
+
+        # the store into which the sales are imported holds the stock on hand
+        # of the product (not in its per-store stocks), every unit of it being
+        # available, the units of the order itself (decremented by it) too
+        try:
+            appier.conf_s("OMNI_BOT_STORE", 50)
+            appier.conf_s("PICKUP_FULFILMENT_STORE", warehouse.id)
+            other = self._create_order(norte, [(product, 1.0)])
+            other.inventory_decremented = False
+            other.save()
+            order = self._create_order(norte, [(product, 9.0)])
+            pickup = budy.Pickup.create_s(order)
+
+            self.assertEqual(budy.Product.get(id=product.id).quantity_hand, 0.0)
+            self.assertEqual(pickup.source.id, warehouse.id)
+            self.assertEqual(pickup.status, "to_dispatch")
+
+            # while an order whose units are not decremented from the stock on
+            # hand finds none of them left there
+            pickup = budy.Pickup.create_s(budy.Order.get(id=other.id))
+
+            self.assertEqual(pickup.source, None)
+            self.assertEqual(pickup.status, "to_source")
+        finally:
+            appier.conf_r("OMNI_BOT_STORE")
+            appier.conf_r("PICKUP_FULFILMENT_STORE")
+
     def test_create_invalid(self):
         norte = self._create_store("norte", 10)
         product = self._create_product(100, {10: 1})
@@ -176,6 +227,17 @@ class PickupTest(unittest.TestCase):
         order = self._create_order(norte, [(product, 1.0)])
         order.meta.update(seeplus_id="S1", seeplus_timestamp=time.time())
         order.save()
+        self.assertRaises(appier.AssertionError, budy.Pickup.create_s, order)
+        self.assertEqual(budy.Pickup.count(order=order.id), 0)
+
+        # and so are a canceled order and one already delivered
+        order = self._create_order(norte, [(product, 1.0)])
+        order.mark_canceled_s()
+        self.assertRaises(appier.AssertionError, budy.Pickup.create_s, order)
+
+        order = self._create_order(norte, [(product, 1.0)])
+        order.mark_sent_s()
+        order.mark_received_s()
         self.assertRaises(appier.AssertionError, budy.Pickup.create_s, order)
         self.assertEqual(budy.Pickup.count(order=order.id), 0)
 
@@ -212,6 +274,28 @@ class PickupTest(unittest.TestCase):
         order = self._create_order(None, [(product, 1.0)])
         self.assertRaises(appier.OperationalError, budy.Pickup.scan_s, order.reference)
 
+    def test_scan_views(self):
+        pickup = self._create_dispatched()
+        este = self._create_store("este", 30)
+
+        # an account restricted to another store (by the views of its roles)
+        # can't receive the pickup, by its transfer nor by its order
+        self.app.session["views"] = [dict(store=este.id)]
+        try:
+            self.assertRaises(appier.OperationalError, budy.Pickup.scan_s, "TRF00001")
+            self.assertRaises(
+                appier.OperationalError, budy.Pickup.scan_s, pickup.order.reference
+            )
+            self.assertEqual(budy.Pickup.get(id=pickup.id).status, "in_transit")
+
+            # while the pickup store receives it
+            self.app.session["views"] = [dict(store=pickup.store.id)]
+            budy.Pickup.scan_s("TRF00001")
+        finally:
+            del self.app.session["views"]
+
+        self.assertEqual(budy.Pickup.get(id=pickup.id).status, "at_store")
+
     def test_assign_source(self):
         norte = self._create_store("norte", 10)
         sul = self._create_store("sul", 20)
@@ -221,14 +305,16 @@ class PickupTest(unittest.TestCase):
 
         self.assertEqual(pickup.status, "to_source")
 
-        pickup.assign_source_s(sul.id)
+        pickup.assign_source_s(sul)
 
         self.assertEqual(pickup.source.id, sul.id)
         self.assertEqual(pickup.mode, "transfer")
         self.assertEqual(pickup.status, "to_dispatch")
 
-        # the pickup store as the source reserves the items there
-        pickup.assign_source_s(norte.id)
+        # the pickup store as the source reserves the items there, as
+        # picked in the admin (a reference to the store)
+        reference = appier.reference("Store", name="id")
+        pickup.assign_source_s(reference(norte.id))
 
         self.assertEqual(pickup.source.id, norte.id)
         self.assertEqual(pickup.mode, "reserve")
@@ -238,15 +324,17 @@ class PickupTest(unittest.TestCase):
             ["to_source", "to_dispatch", "reserved"],
         )
 
-        self.assertRaises(appier.AssertionError, pickup.assign_source_s, 9999)
+        # an unknown store (or none) is refused, the source being kept
+        self.assertRaises(
+            appier.AssertionError, pickup.assign_source_s, reference(9999)
+        )
+        self.assertRaises(appier.AssertionError, pickup.assign_source_s, None)
         self.assertEqual(budy.Pickup.get(id=pickup.id).source.id, norte.id)
 
     def test_assign_source_invalid(self):
         pickup = self._create_dispatched()
 
-        self.assertRaises(
-            appier.AssertionError, pickup.assign_source_s, pickup.store.id
-        )
+        self.assertRaises(appier.AssertionError, pickup.assign_source_s, pickup.store)
 
     def test_dispatch(self):
         norte = self._create_store("norte", 10)
@@ -336,6 +424,35 @@ class PickupTest(unittest.TestCase):
         self.assertEqual(pickup.transport_slip, None)
         self.assertEqual(pickup.atcud, None)
 
+    def test_dispatch_failure(self):
+        norte = self._create_store("norte", 10)
+        self._create_store("sul", 20)
+        product = self._create_product(100, {20: 1})
+        order = self._create_order(norte, [(product, 1.0)])
+        api, payloads = self._build_api()
+        create_transfer = api["create_transfer"]
+
+        def create_transfer_failure(payload):
+            raise appier.OperationalError(message="Omni is unavailable")
+
+        # a transfer that Omni fails to create leaves the pickup to dispatch,
+        # as it was, to be dispatched again
+        api["create_transfer"] = create_transfer_failure
+        pickup = budy.Pickup.create_s(order)
+        self.assertRaises(appier.OperationalError, pickup.dispatch_s)
+
+        pickup = budy.Pickup.get(id=pickup.id)
+        self.assertEqual(pickup.status, "to_dispatch")
+        self.assertEqual(pickup.transfer_id, None)
+        self.assertEqual(pickup.dispatch_date, None)
+        self.assertEqual(budy.Order.get(id=order.id).status, "paid")
+
+        api["create_transfer"] = create_transfer
+        pickup.dispatch_s()
+
+        self.assertEqual(budy.Pickup.get(id=pickup.id).status, "in_transit")
+        self.assertEqual(len(payloads), 1)
+
     def test_dispatch_invalid(self):
         norte = self._create_store("norte", 10)
         unmapped = self._create_store("unmapped", None)
@@ -349,7 +466,7 @@ class PickupTest(unittest.TestCase):
         self.assertRaises(appier.AssertionError, pickup.dispatch_s)
 
         # neither is one whose source is not mapped to an Omni store
-        pickup.assign_source_s(unmapped.id)
+        pickup.assign_source_s(unmapped)
         self.assertRaises(appier.AssertionError, pickup.dispatch_s)
 
         self.assertEqual(payloads, [])
@@ -364,7 +481,7 @@ class PickupTest(unittest.TestCase):
 
         # a product not imported from Omni can't be transferred
         pickup = budy.Pickup.create_s(order)
-        pickup.assign_source_s(sul.id)
+        pickup.assign_source_s(sul)
         self.assertRaises(appier.AssertionError, pickup.dispatch_s)
         self.assertEqual(payloads, [])
 
@@ -395,6 +512,19 @@ class PickupTest(unittest.TestCase):
         order = self._create_order(norte, [(product, 1.0)])
         pickup = budy.Pickup.create_s(order)
         self.assertRaises(appier.AssertionError, pickup.sync_transfer_s)
+
+    def test_sync_transfer_stale(self):
+        pickup = self._create_dispatched()
+        stale = budy.Pickup.get(id=pickup.id)
+
+        # the transfer retrieved by a stale pickup keeps the changes made to
+        # the pickup in the meantime (eg: received at the store)
+        budy.Pickup.get(id=pickup.id).receive_s()
+        stale.sync_transfer_s()
+
+        pickup = budy.Pickup.get(id=pickup.id)
+        self.assertEqual(pickup.status, "at_store")
+        self.assertEqual(pickup.atcud, "ABCD1234-00001")
 
     def test_receive(self):
         pickup = self._create_dispatched()
@@ -446,6 +576,24 @@ class PickupTest(unittest.TestCase):
         self.assertEqual(pickup.deadline - pickup.ready_date, 2 * 86400)
         self.assertEqual(budy.Order.get(id=order.id).status, "sent")
 
+    def test_mark_ready_invalid(self):
+        pickup = self._create_dispatched()
+        pickup.receive_s()
+        order = budy.Order.get(id=pickup.order.id)
+
+        # an order still waiting for its Omni import is not ready, as it's
+        # invoiced first, and neither is a canceled one
+        order.omni_pending = True
+        order.save()
+        self.assertRaises(appier.AssertionError, pickup.mark_ready_s)
+
+        order.omni_pending = False
+        order.mark_canceled_s()
+        self.assertRaises(appier.AssertionError, pickup.mark_ready_s)
+
+        self.assertEqual(budy.Pickup.get(id=pickup.id).status, "at_store")
+        self.assertEqual(self.notifications, [])
+
     def test_remind(self):
         pickup = self._create_ready()
 
@@ -490,6 +638,16 @@ class PickupTest(unittest.TestCase):
 
         self.assertRaises(appier.AssertionError, pickup.confirm_s, code)
 
+    def test_confirm_canceled(self):
+        pickup = self._create_ready()
+
+        # the pickup of a canceled order is never handed over, even with
+        # the right code
+        budy.Order.get(id=pickup.order.id).mark_canceled_s()
+        self.assertRaises(appier.AssertionError, pickup.confirm_s, self._code(pickup))
+
+        self.assertEqual(budy.Pickup.get(id=pickup.id).status, "ready")
+
     def test_expire(self):
         pickup = self._create_ready()
         api = self.app.omni_api
@@ -532,6 +690,42 @@ class PickupTest(unittest.TestCase):
         self.assertEqual(pickup.return_id, None)
         self.assertEqual(payloads, [])
         self.assertEqual(budy.Order.get(id=order.id).status, "canceled")
+
+    def test_expire_delivered(self):
+        pickup = self._create_ready()
+        payloads = self.app.omni_api["payloads"]
+
+        # the items of an order received in the meantime are with the
+        # customer, so they're neither returned nor the pickup closed
+        budy.Order.get(id=pickup.order.id).mark_received_s()
+        self.assertRaises(appier.AssertionError, pickup.expire_s)
+        self.assertRaises(appier.AssertionError, pickup.cancel_s)
+
+        pickup = budy.Pickup.get(id=pickup.id)
+        order = budy.Order.get(id=pickup.order.id)
+        self.assertEqual(pickup.status, "ready")
+        self.assertEqual(pickup.return_id, None)
+        self.assertEqual(len(payloads), 1)
+        self.assertEqual(order.status, "received")
+        self.assertEqual(order.meta.get("refund_pending", None), None)
+
+    def test_expire_failure(self):
+        pickup = self._create_ready()
+
+        def create_transfer(payload):
+            raise appier.OperationalError(message="Omni is unavailable")
+
+        # a return transfer that Omni fails to create leaves the pickup
+        # ready and the order as it was, to be expired again
+        self.app.omni_api["create_transfer"] = create_transfer
+        self.assertRaises(appier.OperationalError, pickup.expire_s)
+
+        pickup = budy.Pickup.get(id=pickup.id)
+        order = budy.Order.get(id=pickup.order.id)
+        self.assertEqual(pickup.status, "ready")
+        self.assertEqual(pickup.return_id, None)
+        self.assertEqual(order.status, "sent")
+        self.assertEqual(order.meta.get("refund_pending", None), None)
 
     def test_cancel(self):
         norte = self._create_store("norte", 10)
@@ -587,6 +781,22 @@ class PickupTest(unittest.TestCase):
             self.notifications[-1][1]["extra"], dict(email="other@email.com")
         )
 
+    def test_notify_stale(self):
+        pickup = self._create_ready()
+        stale = budy.Pickup.get(id=pickup.id)
+
+        # the reminder sent by a stale pickup (eg: of the bot) keeps the
+        # changes made in the meantime, as its collection
+        budy.Pickup.get(id=pickup.id).confirm_s(self._code(pickup))
+        stale.notify_s("pickup.reminder")
+
+        pickup = budy.Pickup.get(id=pickup.id)
+        self.assertEqual(pickup.status, "collected")
+        self.assertEqual(
+            pickup.notifications,
+            ["pickup.ready", "pickup.collected", "pickup.reminder"],
+        )
+
     def test_tag_url(self):
         pickup = self._create_ready()
 
@@ -632,6 +842,14 @@ class PickupTest(unittest.TestCase):
 
         pickup.status = "collected"
         self.assertEqual(pickup.is_expired, False)
+
+    def test_is_delivered(self):
+        pickup = self._create_ready()
+
+        self.assertEqual(pickup.is_delivered, False)
+
+        budy.Order.get(id=pickup.order.id).mark_received_s()
+        self.assertEqual(budy.Pickup.get(id=pickup.id).is_delivered, True)
 
     def _create_store(self, name, omni_id):
         store = budy.Store(name=name, currency_code="EUR")

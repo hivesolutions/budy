@@ -110,6 +110,71 @@ class PickupAPITest(unittest.TestCase):
         self.assertNotIn("Transport Slip", data)
         self.assertIn(barcode.to_svg(barcode.code128(pickup.order.reference)), data)
 
+    def test_tag_size(self):
+        norte = budy.Store(name="norte", currency_code="EUR")
+        norte.meta = dict(omni_id=10)
+        norte.save()
+
+        product = budy.Product(
+            short_description="ring",
+            gender="Female",
+            price=10.0,
+            sku="0202ARG0003",
+        )
+        product.save()
+        for value, object_id in ((12, 900), (14, 901)):
+            measurement = budy.Measurement(
+                name="size",
+                value=value,
+                value_s=str(value),
+                price=10.0,
+                quantity_hand=5.0,
+                product=product,
+            )
+            measurement.meta = dict(
+                object_id=object_id,
+                company_product_code="0202ARG0003-%03d" % value,
+                stocks=[dict(store_id=10, stock_on_hand=5)],
+            )
+            measurement.save()
+            product.measurements.append(measurement)
+        product.save()
+
+        order = budy.Order()
+        order.save()
+        for value in (12, 14):
+            order_line = budy.OrderLine(quantity=1.0, size=value, scale=1)
+            order_line.product = product
+            order_line.save()
+            order.add_line_s(order_line)
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
+        order.shipping_address = address
+        order.billing_address = address
+        order.email = "username@email.com"
+        order.store = norte
+        order.save()
+        order.pay_s(payment_data=dict(type="simple"), strict=False)
+        order.mark_paid_s()
+        pickup = budy.Pickup.create_s(order)
+
+        headers = self._login()
+
+        response = self.app.get("/api/pickups/%d/tag" % pickup.id, headers=headers)
+        data = response.data.decode("utf-8")
+
+        # each size has the code of its own (as sourced and sent), not the
+        # one of the product, shared by its sizes
+        self.assertEqual(response.code, 200)
+        self.assertIn(barcode.to_svg(barcode.code128("0202ARG0003-012")), data)
+        self.assertIn(barcode.to_svg(barcode.code128("0202ARG0003-014")), data)
+        self.assertNotIn(barcode.to_svg(barcode.code128("0202ARG0003")), data)
+
     def test_tag_unencodable(self):
         pickup = self._create_pickup(source=10)
         product = pickup.order.lines[0].product

@@ -51,6 +51,14 @@ REMINDER_NAMES = ["pickup.reminder", "pickup.last_call"]
 """ The names of the notifications of the reminders of a
 ready pickup, by the order in which they're sent """
 
+CANCELED_STATUSES = ("canceled", "returned")
+""" The statuses of an order that is no longer to be fulfilled,
+whose pickup is then never made ready nor handed over """
+
+DELIVERED_STATUSES = ("received", "completed")
+""" The statuses of an order whose items are already with the
+customer, whose pickup is then never made ready nor closed """
+
 
 class Pickup(base.BudyBase):
     """
@@ -258,6 +266,10 @@ class Pickup(base.BudyBase):
         appier.verify(order.paid, message="Order is not yet paid")
         appier.verify(order.store, message="No store defined for order")
         appier.verify(
+            not order.status in CANCELED_STATUSES + DELIVERED_STATUSES,
+            message="Order is %s" % order.status,
+        )
+        appier.verify(
             not cls.get(order=order.id, raise_e=False),
             message="Order already has a pickup",
         )
@@ -283,7 +295,9 @@ class Pickup(base.BudyBase):
         barcode, as scanned from its tag when the parcel arrives,
         either the one of its Omni transfer or of its order.
 
-        An unknown barcode changes nothing, raising an error.
+        An unknown barcode changes nothing, raising an error, and so
+        does the barcode of a pickup that is not in the views of the
+        account (eg: of another store, for a store account).
 
         :type barcode: String
         :param barcode: The barcode scanned from the tag, either the
@@ -295,10 +309,10 @@ class Pickup(base.BudyBase):
         from . import order
 
         barcode = (barcode or "").strip()
-        pickup = cls.get(transfer_code=barcode, raise_e=False) if barcode else None
+        pickup = cls.get_v(transfer_code=barcode, raise_e=False) if barcode else None
         if not pickup and barcode:
-            _order = order.Order.get(reference=barcode, raise_e=False)
-            pickup = cls.get(order=_order.id, raise_e=False) if _order else None
+            _order = order.Order.get_v(reference=barcode, raise_e=False)
+            pickup = cls.get_v(order=_order.id, raise_e=False) if _order else None
         if not pickup:
             raise appier.OperationalError(
                 message="No pickup found for barcode '%s'" % barcode
@@ -312,29 +326,31 @@ class Pickup(base.BudyBase):
 
     @appier.operation(
         name="Assign Source",
-        parameters=(("Store", "store", int),),
+        parameters=(("Store", "store", appier.reference("Store", name="id")),),
     )
     def assign_source_s(self, store):
         """
-        Assigns the store (by its ID) that holds the items of the
-        pickup, by hand, as when no single store holds every item.
+        Assigns the store that holds the items of the pickup, by
+        hand, as when no single store holds every item.
 
         The pickup store itself reserves the items, with no transfer,
         any other store is then asked to dispatch them.
 
-        :type store: int
-        :param store: The ID of the store that holds the items.
+        :type store: Store
+        :param store: The store that holds the items, or a reference
+        to it (as picked in the admin).
         """
 
         self._verify_status("to_source", "to_dispatch", "reserved")
-        source = self.__class__._find_store(store)
+        source = store.resolve() if isinstance(store, appier.Reference) else store
+        appier.verify(source, message="No store found for the source")
         is_reserve = source.id == self.store.id
         self.source = source
         self.mode = "reserve" if is_reserve else "transfer"
         self._set_status("reserved" if is_reserve else "to_dispatch")
         self.save()
 
-    @appier.operation(name="Dispatch")
+    @appier.operation(name="Dispatch", level=2)
     def dispatch_s(self):
         """
         Dispatches the items of the pickup from the source store to
@@ -379,12 +395,17 @@ class Pickup(base.BudyBase):
         api = self.owner.get_omni_api()
         transfer = api.get_transfer(self.transfer_id)
         slip = transfer.get("transportation_slip", None) or dict()
-        self.transfer_code = transfer.get("identifier", self.transfer_code)
-        self.transport_slip = slip.get("identifier", None) or transfer.get(
-            "document_code", None
+
+        # stores only the values of the transfer (with a targeted update), as
+        # the instance may be stale, the pickup having been changed while Omni
+        # was being asked (eg: expired by the bot), so that such changes are
+        # not overwritten by the (complete) save of the stale instance
+        self._set_fields(
+            transfer_code=transfer.get("identifier", self.transfer_code),
+            transport_slip=slip.get("identifier", None)
+            or transfer.get("document_code", None),
+            atcud=slip.get("atcud", None),
         )
-        self.atcud = slip.get("atcud", None)
-        self.save()
 
     @appier.operation(name="Receive")
     def receive_s(self):
@@ -404,9 +425,22 @@ class Pickup(base.BudyBase):
         Marks the pickup as ready to be collected at the store, from
         then on waiting for the customer until its deadline, marking
         the order as sent and notifying the customer.
+
+        An order still waiting for its Omni import (eg: during an Omni
+        outage) is refused, as the import invoices a paid order only,
+        so that the invoice always exists before the hand-over.
         """
 
         self._verify_status("at_store", "reserved")
+        order = self.order.reload()
+        appier.verify(
+            not order.status in CANCELED_STATUSES + DELIVERED_STATUSES,
+            message="Order is %s" % order.status,
+        )
+        appier.verify(
+            not order.omni_pending,
+            message="Order is waiting for its Omni import",
+        )
         window = appier.conf("PICKUP_WINDOW_DAYS", WINDOW_DAYS, cast=float)
         self.ready_date = time.time()
         self.deadline = self.ready_date + window * 86400
@@ -450,6 +484,11 @@ class Pickup(base.BudyBase):
         """
 
         self._verify_status("ready")
+        order = self.order.reload()
+        appier.verify(
+            not order.status in CANCELED_STATUSES,
+            message="Order is %s" % order.status,
+        )
         expected = getattr(self.reload(rules=False), "code", None) or ""
         code = (code or "").strip()
         is_valid = hmac.compare_digest(
@@ -466,7 +505,7 @@ class Pickup(base.BudyBase):
             order.mark_received_s()
         self.notify_s("pickup.collected")
 
-    @appier.operation(name="Expire")
+    @appier.operation(name="Expire", level=2)
     def expire_s(self):
         """
         Expires the ready pickup not collected until its deadline,
@@ -477,7 +516,7 @@ class Pickup(base.BudyBase):
         self._verify_status("ready")
         self._close("expired")
 
-    @appier.operation(name="Cancel")
+    @appier.operation(name="Cancel", level=2)
     def cancel_s(self):
         """
         Cancels the pickup before its hand-over, returning its items
@@ -509,10 +548,16 @@ class Pickup(base.BudyBase):
                 )
             ),
         )
-        exists = name in self.notifications
+        notifications = list(pickup.get("notifications", None) or [])
+        exists = name in notifications
         if not exists:
-            self.notifications.append(name)
-        self.save()
+            notifications.append(name)
+
+        # stores only the notifications of the pickup (with a targeted update,
+        # from the ones of the reloaded pickup), as the instance may be stale,
+        # the pickup having been changed in the meantime (eg: collected while
+        # the bot reminds it), so that such changes are not overwritten
+        self._set_fields(notifications=notifications)
 
     @appier.link(name="Tag")
     def tag_url(self, absolute=False):
@@ -553,11 +598,18 @@ class Pickup(base.BudyBase):
             return False
         return time.time() > self.deadline
 
-    @classmethod
-    def _find_store(cls, id):
-        _store = store.Store.get(id=id, raise_e=False)
-        appier.verify(_store, message="No store found for ID '%s'" % id)
-        return _store
+    @property
+    def is_delivered(self):
+        """
+        If the items of the pickup are already with the customer, as
+        its order was marked as received (or completed) in the meantime,
+        the pickup being then never closed (expired or canceled).
+
+        :rtype: bool
+        :return: If the order of the pickup was delivered.
+        """
+
+        return self.order.status in DELIVERED_STATUSES
 
     def _source(self):
         """
@@ -569,7 +621,7 @@ class Pickup(base.BudyBase):
         """
 
         needs = self._needs()
-        stores = [_store for _store in store.Store.find() if _store.omni_id]
+        stores = [_store for _store in store.Store.find_e() if _store.omni_id]
 
         if self._holds(needs, self.store):
             self.source = self.store
@@ -579,7 +631,9 @@ class Pickup(base.BudyBase):
 
         fulfilment_id = appier.conf("PICKUP_FULFILMENT_STORE", None, cast=int)
         fulfilment = (
-            store.Store.get(id=fulfilment_id, raise_e=False) if fulfilment_id else None
+            store.Store.get_e(id=fulfilment_id, raise_e=False)
+            if fulfilment_id
+            else None
         )
         if self._holds(needs, fulfilment):
             self.source = fulfilment
@@ -609,7 +663,10 @@ class Pickup(base.BudyBase):
             object_id = meta.get("object_id", None)
             key = object_id or "line-%d" % index
             need = needs.get(key, None) or dict(
-                object_id=object_id, quantity=0.0, stocks=meta.get("stocks", None) or []
+                object_id=object_id,
+                quantity=0.0,
+                hand=float(merchandise.quantity_hand or 0.0),
+                stocks=meta.get("stocks", None) or [],
             )
             need["quantity"] += float(line.quantity)
             needs[key] = need
@@ -635,6 +692,15 @@ class Pickup(base.BudyBase):
         )
 
     def _available(self, need, omni_id):
+        # the stock of the store into which the sales are imported into Omni
+        # is not in the per-store stocks (as synced by the Omni bot), but in
+        # the stock on hand of the merchandise, already decremented by the
+        # (paid) order itself, that is then added back
+        if omni_id == appier.conf("OMNI_BOT_STORE", None, cast=int):
+            hand = need["hand"]
+            if self.order.inventory_decremented:
+                hand += need["quantity"]
+            return max(hand, 0.0)
         for stock in need["stocks"]:
             if not stock.get("store_id", None) == omni_id:
                 continue
@@ -688,6 +754,15 @@ class Pickup(base.BudyBase):
             )
 
     def _close(self, status):
+        # verifies that the items of the pickup are not with the customer
+        # (as its order was received in the meantime) before returning them
+        # or changing the pickup, as they're then not to be returned
+        order = self.order.reload()
+        appier.verify(
+            not order.status in DELIVERED_STATUSES,
+            message="Order is %s" % order.status,
+        )
+
         # returns the items to the source store in case they were sent to
         # the pickup store (by an Omni transfer), as the items of an in-store
         # reservation never left the store, and the ones of a pickup not yet
@@ -701,8 +776,7 @@ class Pickup(base.BudyBase):
 
         # cancels the (paid) order, marking it to be refunded by hand, as
         # there's no refund through the payment providers
-        order = self.order.reload()
-        if order.status in ("canceled", "received", "completed"):
+        if order.status in CANCELED_STATUSES:
             return
         order.meta = order.meta or dict()
         order.meta.update(refund_pending=True, refund_reason="pickup %s" % status)
