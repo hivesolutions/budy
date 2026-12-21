@@ -624,6 +624,28 @@ class PickupAPITest(unittest.TestCase):
         self.assertIn(product.sku, data)
         self.assertEqual(data.count('class="tag-item-code"'), 1)
 
+    def test_tag_escaped(self):
+        pickup = self._create_pickup(source=10)
+        product = pickup.order.lines[0].product
+        product.short_description = "<b>ring</b>"
+        product.save()
+        address = pickup.order.billing_address
+        address.first_name = "<script>alert(1)</script>"
+        address.save()
+
+        headers = self._login()
+
+        # the texts of the customer and of the products are escaped in the
+        # page of the tag, never read as markup
+        response = self.app.get("/api/pickups/%d/tag" % pickup.id, headers=headers)
+        data = response.data.decode("utf-8")
+
+        self.assertEqual(response.code, 200)
+        self.assertIn("&lt;SCRIPT&gt;ALERT(1)&lt;/SCRIPT&gt;", data)
+        self.assertIn("&lt;b&gt;ring&lt;/b&gt;", data)
+        self.assertNotIn("<script>", data.lower())
+        self.assertNotIn("<b>ring", data)
+
     def test_tag_sync(self):
         pickup = self._create_pickup()
         calls = []
