@@ -170,6 +170,31 @@ QUIET_ZONE = 10
 """ The width (in modules) of the blank margin left at both
 sides of a barcode, so that readers find where it starts """
 
+DATAMATRIX_SIZES = (
+    (10, 8, 3, 5),
+    (12, 10, 5, 7),
+    (14, 12, 8, 10),
+    (16, 14, 12, 12),
+    (18, 16, 18, 14),
+    (20, 18, 22, 18),
+    (22, 20, 30, 20),
+    (24, 22, 36, 24),
+    (26, 24, 44, 28),
+    (32, 14, 62, 36),
+    (36, 16, 86, 42),
+    (40, 18, 114, 48),
+    (44, 20, 144, 56),
+    (48, 22, 174, 68),
+)
+""" The square symbols of Data Matrix (ECC 200) with a single
+block of error correction, from the smallest to the largest,
+as their size (in modules), the size of their data regions
+and their number of data and error correction codewords """
+
+DATAMATRIX_POLY = 301
+""" The primitive polynomial (x^8 + x^5 + x^3 + x^2 + 1) of the
+Galois field of the error correction of Data Matrix """
+
 
 def code128(value):
     """
@@ -239,6 +264,64 @@ def is_upca(value):
     digits = [int(char) for char in value]
     total = sum(digits[0:11:2]) * 3 + sum(digits[1:11:2])
     return (10 - total % 10) % 10 == digits[11]
+
+
+def datamatrix(value):
+    """
+    Encodes the provided value as a square Data Matrix (ECC 200)
+    code, in its ASCII encodation (with the pairs of digits packed
+    in a single codeword), using the smallest symbol that holds it.
+
+    :type value: String
+    :param value: The value to be encoded in the code, made of
+    characters of the Latin-1 (ISO 8859-1) range only.
+    :rtype: list
+    :return: The modules of the code, as a list of its rows from
+    top to bottom, each a string with a one for every dark module
+    and a zero for every light one, from left to right.
+    """
+
+    codewords = _datamatrix_codewords(value)
+    for size, region, data_size, error_size in DATAMATRIX_SIZES:
+        if len(codewords) <= data_size:
+            break
+    else:
+        raise ValueError("Value too long for Data Matrix: %r" % value)
+
+    # fills the symbol with padding codewords (the first one as it is,
+    # the others randomised by their position) and appends the error
+    # correction codewords of the complete data
+    count = len(codewords)
+    for position in range(count + 1, data_size + 1):
+        pad = 129 + (149 * position) % 253 + 1
+        is_first = position == count + 1
+        codewords.append(129 if is_first else pad if pad <= 254 else pad - 254)
+    codewords += _reed_solomon(codewords, error_size)
+
+    # places the codewords in the data regions and then draws the symbol,
+    # each data region with its solid left and bottom edges and its dotted
+    # top and right ones (the finder and alignment patterns)
+    regions = size // (region + 2)
+    matrix = _datamatrix_place(regions * region, codewords)
+    block = region + 2
+    rows = []
+    for row in range(size):
+        modules = []
+        for col in range(size):
+            y, x = row % block, col % block
+            if y == block - 1 or x == 0:
+                is_dark = True
+            elif y == 0:
+                is_dark = x % 2 == 0
+            elif x == block - 1:
+                is_dark = y % 2 == 1
+            else:
+                is_dark = matrix[(row // block) * region + y - 1][
+                    (col // block) * region + x - 1
+                ]
+            modules.append("1" if is_dark else "0")
+        rows.append("".join(modules))
+    return rows
 
 
 def to_svg(modules, height=50):
@@ -314,6 +397,124 @@ def to_png(modules, height=60, scale=2):
     return buffer.getvalue()
 
 
+def to_svg_matrix(rows):
+    """
+    Converts the modules of a 2D code (eg: Data Matrix) into an SVG
+    image of it, with a rect for every run of dark modules of a row,
+    with no blank margin around it (left to the layout).
+
+    The image is drawn with a module per unit of its view box,
+    being stretched to the size it's given in the page.
+
+    :type rows: list
+    :param rows: The modules of the code, as the rows returned by
+    the encoding functions.
+    :rtype: String
+    :return: The SVG image of the code, to be inlined in a page.
+    """
+
+    rects = []
+    for y, row in enumerate(rows):
+        start = None
+        for x, module in enumerate(row + "0"):
+            if module == "1" and start == None:
+                start = x
+            elif module == "0" and not start == None:
+                rects.append(
+                    '<rect x="%d" y="%d" width="%d" height="1" />'
+                    % (start, y, x - start)
+                )
+                start = None
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" '
+        'shape-rendering="crispEdges">%s</svg>'
+        % (len(rows[0]), len(rows), "".join(rects))
+    )
+
+
+def to_png_matrix(rows, scale=2):
+    """
+    Converts the modules of a 2D code (eg: Data Matrix) into a PNG
+    image of it, with the provided number of pixels per module and
+    with no blank margin around it (left to the layout), to be printed
+    as it is (eg: inline in a printing document).
+
+    The image is an opaque RGBA one, as the printing documents draw
+    their images through their alpha channel (as a mask).
+
+    :type rows: list
+    :param rows: The modules of the code, as the rows returned by
+    the encoding functions.
+    :type scale: int
+    :param scale: The width (and height) of each module, in pixels.
+    :rtype: String
+    :return: The binary contents of the PNG image of the code.
+    """
+
+    from PIL import Image, ImageDraw
+
+    size = (len(rows[0]) * scale, len(rows) * scale)
+    image = Image.new("RGBA", size, (255, 255, 255, 255))
+    draw = ImageDraw.Draw(image)
+    for y, row in enumerate(rows):
+        for x, module in enumerate(row):
+            if not module == "1":
+                continue
+            left, top = x * scale, y * scale
+            draw.rectangle(
+                (left, top, left + scale - 1, top + scale - 1), fill=(0, 0, 0, 255)
+            )
+    buffer = appier.legacy.BytesIO()
+    image.save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+def from_png_matrix(data):
+    """
+    Reads the modules of a 2D code (eg: a QR code) from a PNG image
+    of it with no blank margin around it, as Omni draws the QR codes
+    of its documents, so that the code is drawn again at the size
+    of the layout, with sharp modules.
+
+    The size of a module is found as the greatest common divisor of
+    the runs of a sample of the rows of the image, the modules being
+    read at their centers, an image whose modules are not squares of
+    whole pixels (of at least two), as one scaled or cropped, being
+    refused, instead of its modules being read wrong.
+
+    :type data: String
+    :param data: The binary contents of the PNG image of the code.
+    :rtype: list
+    :return: The modules of the code, as a list of its rows from
+    top to bottom, as returned by the encoding functions.
+    """
+
+    from PIL import Image
+
+    image = Image.open(appier.legacy.BytesIO(data)).convert("L")
+    width, height = image.size
+    pixels = image.load()
+
+    size = 0
+    for y in range(0, height, max(height // 64, 1)):
+        start = 0
+        for x in range(1, width + 1):
+            if x < width and (pixels[x, y] < 128) == (pixels[x - 1, y] < 128):
+                continue
+            size = _gcd(size, x - start)
+            start = x
+    if size < 2 or width % size or height % size:
+        raise ValueError("Invalid image of 2D code")
+
+    return [
+        "".join(
+            "1" if pixels[x + size // 2, y + size // 2] < 128 else "0"
+            for x in range(0, width, size)
+        )
+        for y in range(0, height, size)
+    ]
+
+
 def _modules(pattern):
     modules = []
     for index, width in enumerate(pattern):
@@ -323,3 +524,148 @@ def _modules(pattern):
 
 def _complement(modules):
     return "".join(["0" if module == "1" else "1" for module in modules])
+
+
+def _datamatrix_codewords(value):
+    codewords = []
+    index = 0
+    while index < len(value):
+        pair = value[index : index + 2]
+        if len(pair) == 2 and all([char in "0123456789" for char in pair]):
+            codewords.append(130 + int(pair))
+            index += 2
+            continue
+        char = value[index]
+        code = ord(char)
+        if code > 255:
+            raise ValueError("Invalid character for Data Matrix: %r" % char)
+        if code > 127:
+            codewords += [235, code - 127]
+        else:
+            codewords.append(code + 1)
+        index += 1
+    return codewords
+
+
+def _datamatrix_place(size, codewords):
+    # places the bits of the codewords in the data modules of the symbol
+    # (without its finder and alignment patterns), in diagonal "utah" shaped
+    # groups of eight, as specified by ISO/IEC 16022 (annex F), wrapping the
+    # modules that fall outside the edges and filling the corners as so, the
+    # square symbols using only the first two of its four corner patterns
+    # (the other two being the ones of the rectangular symbols)
+    matrix = [[None] * size for _index in range(size)]
+
+    def module(row, col, index, bit):
+        if row < 0:
+            row += size
+            col += 4 - ((size + 4) % 8)
+        if col < 0:
+            col += size
+            row += 4 - ((size + 4) % 8)
+        matrix[row][col] = (codewords[index] >> (8 - bit)) & 1 == 1
+
+    def utah(row, col, index):
+        positions = (
+            (row - 2, col - 2),
+            (row - 2, col - 1),
+            (row - 1, col - 2),
+            (row - 1, col - 1),
+            (row - 1, col),
+            (row, col - 2),
+            (row, col - 1),
+            (row, col),
+        )
+        for bit, (_row, _col) in enumerate(positions):
+            module(_row, _col, index, bit + 1)
+
+    def corner(positions, index):
+        for bit, (_row, _col) in enumerate(positions):
+            module(_row, _col, index, bit + 1)
+
+    last = size - 1
+    corners = (
+        ((last, 0), (last, 1), (last, 2), (0, last - 1), (0, last))
+        + ((1, last), (2, last), (3, last)),
+        ((last - 2, 0), (last - 1, 0), (last, 0), (0, last - 3), (0, last - 2))
+        + ((0, last - 1), (0, last), (1, last)),
+    )
+
+    index, row, col = 0, 4, 0
+    while True:
+        if row == size and col == 0:
+            corner(corners[0], index)
+            index += 1
+        if row == size - 2 and col == 0 and size % 4:
+            corner(corners[1], index)
+            index += 1
+        while True:
+            if row < size and col >= 0 and matrix[row][col] == None:
+                utah(row, col, index)
+                index += 1
+            row, col = row - 2, col + 2
+            if row < 0 or col >= size:
+                break
+        row, col = row + 1, col + 3
+        while True:
+            if row >= 0 and col < size and matrix[row][col] == None:
+                utah(row, col, index)
+                index += 1
+            row, col = row + 2, col - 2
+            if row >= size or col < 0:
+                break
+        row, col = row + 3, col + 1
+        if row >= size and col >= size:
+            break
+
+    # the bottom right corner left unfilled by some sizes is a fixed
+    # pattern of two dark modules (in its diagonal) and two light ones
+    if matrix[last][last] == None:
+        matrix[last][last] = matrix[last - 1][last - 1] = True
+        matrix[last][last - 1] = matrix[last - 1][last] = False
+    return matrix
+
+
+def _reed_solomon(codewords, size):
+    # builds the tables of the exponents and logarithms of the elements of
+    # the Galois field, used for its multiplications
+    exp, log = [0] * 255, [0] * 256
+    value = 1
+    for index in range(255):
+        exp[index] = value
+        log[value] = index
+        value <<= 1
+        if value & 0x100:
+            value ^= DATAMATRIX_POLY
+
+    def multiply(first, second):
+        if not first or not second:
+            return 0
+        return exp[(log[first] + log[second]) % 255]
+
+    # builds the generator polynomial, as the product of (x - 2^i) for
+    # i from 1 to the number of error correction codewords, with its
+    # coefficients from the highest degree to the lowest
+    generator = [1]
+    for index in range(1, size + 1):
+        generator = [
+            (generator[_index] if _index < len(generator) else 0)
+            ^ (multiply(generator[_index - 1], exp[index]) if _index else 0)
+            for _index in range(len(generator) + 1)
+        ]
+
+    # the error correction codewords are the remainder of the division
+    # of the data codewords (shifted by their number) by the generator
+    remainder = [0] * size
+    for codeword in codewords:
+        factor = codeword ^ remainder[0]
+        remainder = remainder[1:] + [0]
+        for index in range(size):
+            remainder[index] ^= multiply(generator[index + 1], factor)
+    return remainder
+
+
+def _gcd(first, second):
+    while second:
+        first, second = second, first % second
+    return first
