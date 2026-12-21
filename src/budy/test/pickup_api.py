@@ -28,6 +28,7 @@ __copyright__ = "Copyright (c) 2008-2024 Hive Solutions Lda."
 __license__ = "Apache License, Version 2.0"
 """ The license for the module """
 
+import sys
 import json
 import time
 import logging
@@ -197,6 +198,19 @@ class PickupAPITest(unittest.TestCase):
         self.assertEqual((data["to_dispatch"], data["all"]), (1, 1))
         data = self._get("/api/pickups/count?store=%d" % sul.id, headers)
         self.assertEqual((data["to_dispatch"], data["all"]), (1, 1))
+
+        # a shop account whose role has a view of another store is refused, as
+        # the view would replace the store of the account, while the view of
+        # its own store restricts it to the pickups that it hosts
+        for index, view in enumerate((dict(store=norte.id), dict(source=este.id))):
+            headers = self._login(username="mixed-%d" % index, store=sul, view=view)
+            for path in ("/api/pickups", "/api/pickups/count"):
+                response = self.app.get(path, headers=headers)
+                self.assertEqual(response.code, 403)
+
+        headers = self._login(username="host-sul", store=sul, view=dict(store=sul.id))
+        data = self._get("/api/pickups", headers)
+        self.assertEqual([pickup["id"] for pickup in data["pickups"]], [second.id])
 
     def test_list_unauthenticated(self):
         response = self.app.get("/api/pickups")
@@ -411,6 +425,26 @@ class PickupAPITest(unittest.TestCase):
         self.assertEqual([result["printed"] for result in data["results"]], [True] * 3)
         self.assertEqual(len(jobs), 3)
         self.assertEqual(urls, ["https://example.com/logo.png"])
+
+        # with no Pillow to draw the logo (nor the codes) every pickup still
+        # has its own result, instead of the whole request failing
+        pil = sys.modules.get("PIL", None)
+        sys.modules["PIL"] = None
+        try:
+            appier.conf_s("STORE_LOGO", "https://example.com/logo.png")
+            data = self._post("/api/pickups/print", dict(ids=[pickups[0].id]), headers)
+        finally:
+            appier.conf_r("STORE_LOGO")
+            if pil:
+                sys.modules["PIL"] = pil
+            else:
+                del sys.modules["PIL"]
+
+        self.assertEqual(
+            [(result["id"], result["printed"]) for result in data["results"]],
+            [(pickups[0].id, False)],
+        )
+        self.assertEqual(len(jobs), 3)
 
     def test_tags(self):
         norte, sul, este = self._create_stores()

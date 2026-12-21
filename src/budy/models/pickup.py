@@ -1043,11 +1043,11 @@ class Pickup(base.BudyBase):
         # the logo of the tag (eg: the one of the brand) as a black and white
         # image (base64 encoded) of the height of the tag's logo (4.2 mm),
         # the tag being printed without it in case it fails to be retrieved
-        from PIL import Image
-
         if not url:
             return None
         try:
+            from PIL import Image
+
             data = appier.get(url, timeout=LOGO_TIMEOUT)
             image = Image.open(appier.legacy.BytesIO(data)).convert("RGBA")
             background = Image.new("RGBA", image.size, (255, 255, 255, 255))

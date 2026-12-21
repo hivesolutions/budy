@@ -231,6 +231,16 @@ class PickupAPIController(root.RootAPIController):
             return None
         store = budy.Store.get(id=int(store_id), raise_e=False)
         appier.verify(store, message="Store of the account not found", code=403)
+
+        # refuses an account whose views are of another store, as they replace
+        # the filter of its own one (instead of restricting it), that would then
+        # list the pickups of the other store
+        scope = budy.Pickup.apply_views(dict(store=store.id, source=store.id))
+        appier.verify(
+            scope["store"] == store.id and scope["source"] == store.id,
+            message="Account restricted to another store",
+            code=403,
+        )
         return store
 
     def _viewing(self):
