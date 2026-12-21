@@ -370,42 +370,6 @@ def to_svg(modules, height=50):
     )
 
 
-def to_png(modules, height=60, scale=2):
-    """
-    Converts the modules of a barcode into a PNG image of it, with
-    the provided number of pixels per module and the blank margin
-    that the readers need around it, to be printed as it is (eg:
-    inline in a printing document, at the resolution of the printer).
-
-    The image is an opaque RGBA one, as the printing documents draw
-    their images through their alpha channel (as a mask).
-
-    :type modules: String
-    :param modules: The modules of the barcode, as returned by
-    the encoding functions.
-    :type height: int
-    :param height: The height of the barcode, in pixels.
-    :type scale: int
-    :param scale: The width of each module, in pixels.
-    :rtype: String
-    :return: The binary contents of the PNG image of the barcode.
-    """
-
-    from PIL import Image, ImageDraw
-
-    width = (len(modules) + QUIET_ZONE * 2) * scale
-    image = Image.new("RGBA", (width, height), (255, 255, 255, 255))
-    draw = ImageDraw.Draw(image)
-    for index, module in enumerate(modules):
-        if not module == "1":
-            continue
-        left = (index + QUIET_ZONE) * scale
-        draw.rectangle((left, 0, left + scale - 1, height - 1), fill=(0, 0, 0, 255))
-    buffer = appier.legacy.BytesIO()
-    image.save(buffer, "PNG")
-    return buffer.getvalue()
-
-
 def to_svg_matrix(rows):
     """
     Converts the modules of a 2D code (eg: Data Matrix) into an SVG
