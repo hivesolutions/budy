@@ -329,7 +329,7 @@ class PickupAPITest(unittest.TestCase):
         self.assertEqual(response.code, 200)
         self.assertEqual(data.count('class="tag"'), 2)
         self.assertIn(first.order.reference, data)
-        self.assertIn("Hold in store", data)
+        self.assertIn("HOLD IN STORE", data)
 
         response = self.app.get("/api/pickups/tags", query="ids=", headers=headers)
         self.assertEqual(response.code, 400)
@@ -482,24 +482,29 @@ class PickupAPITest(unittest.TestCase):
         response = self.app.get("/api/pickups/%d/tag" % pickup.id, headers=headers)
         data = response.data.decode("utf-8")
 
-        # the tag shows the stores, the transfer with its transport slip
-        # and ATCUD, the order and the items, with their barcodes
+        # the tag shows the stores, the order with its customer and its
+        # transfer (with the ATCUD and the QR code of its transport slip)
+        # and the items, the codes being Data Matrix codes
+        dot = appier.legacy.unichr(0xB7)
         self.assertEqual(response.code, 200)
-        self.assertIn("Store pickup", data)
-        self.assertIn("sul", data)
-        self.assertIn("norte", data)
-        self.assertIn("TRF00001", data)
-        self.assertIn("TRS00001", data)
-        self.assertIn("ABCD1234-00001", data)
+        self.assertIn('class="tag tag-slip"', data)
+        self.assertIn("STORE PICKUP", data)
+        self.assertIn(">SUL<", data)
+        self.assertIn(">NORTE<", data)
+        self.assertIn("TRANSFER TRF00001 %s ATCUD ABCD1234-00001" % dot, data)
         self.assertIn(pickup.order.reference, data)
-        self.assertIn(barcode.to_svg(barcode.code128("TRF00001")), data)
-        self.assertIn(barcode.to_svg(barcode.code128(pickup.order.reference)), data)
+        self.assertIn("FIRST NAME LAST NAME", data)
+        self.assertIn(self._svg(pickup.order.reference), data)
+        self.assertIn(self._svg("SLIP-901"), data)
+        self.assertIn("css/tag.css", data)
+        self.assertIn("images/tag/arrow.svg", data)
 
-        # the item with a valid UPC-A code is encoded as so, the other one
-        # as a Code 128 of its SKU
-        self.assertIn(barcode.to_svg(barcode.upca("036000291452")), data)
-        self.assertIn(barcode.to_svg(barcode.code128("0202ARG0003")), data)
-        self.assertIn("Contents " + appier.legacy.unichr(0xB7) + " 3<", data)
+        # the item with a valid UPC-A code is coded by it, the other one by
+        # its SKU, with their quantities
+        self.assertIn(self._svg("036000291452"), data)
+        self.assertIn(self._svg("0202ARG0003"), data)
+        self.assertIn("CONTENTS %s 2 ITEMS %s 3 UNITS<" % (dot, dot), data)
+        self.assertIn("2" + appier.legacy.unichr(0xD7) + " watch", data)
 
     def test_tag_carried(self):
         appier.conf_s("PICKUP_TRANSFER", False)
@@ -514,9 +519,11 @@ class PickupAPITest(unittest.TestCase):
         data = response.data.decode("utf-8")
 
         self.assertEqual(response.code, 200)
-        self.assertIn("Store pickup", data)
-        self.assertNotIn("Transport Slip", data)
-        self.assertIn(barcode.to_svg(barcode.code128(pickup.order.reference)), data)
+        self.assertIn("STORE PICKUP", data)
+        self.assertIn("CARRIED BY THE SHOP", data)
+        self.assertNotIn("TRANSFER TRF", data)
+        self.assertNotIn("tag-slip", data)
+        self.assertIn(self._svg(pickup.order.reference), data)
 
     def test_tag_reserve(self):
         pickup = self._create_pickup(source=10)
@@ -526,11 +533,14 @@ class PickupAPITest(unittest.TestCase):
         response = self.app.get("/api/pickups/%d/tag" % pickup.id, headers=headers)
         data = response.data.decode("utf-8")
 
-        # an in-store reservation gets a hold tag, with no transfer
+        # an in-store reservation gets a hold tag, with no route nor transfer
         self.assertEqual(response.code, 200)
-        self.assertIn("Hold in store", data)
-        self.assertNotIn("Transport Slip", data)
-        self.assertIn(barcode.to_svg(barcode.code128(pickup.order.reference)), data)
+        self.assertIn("HOLD IN STORE", data)
+        self.assertIn("Held at the pickup store, no shipping", data)
+        self.assertIn("images/tag/store.svg", data)
+        self.assertNotIn("images/tag/arrow.svg", data)
+        self.assertNotIn("tag-slip", data)
+        self.assertIn(self._svg(pickup.order.reference), data)
 
     def test_tag_size(self):
         norte = budy.Store(name="norte", currency_code="EUR")
@@ -593,26 +603,26 @@ class PickupAPITest(unittest.TestCase):
         # each size has the code of its own (as sourced and sent), not the
         # one of the product, shared by its sizes
         self.assertEqual(response.code, 200)
-        self.assertIn(barcode.to_svg(barcode.code128("0202ARG0003-012")), data)
-        self.assertIn(barcode.to_svg(barcode.code128("0202ARG0003-014")), data)
-        self.assertNotIn(barcode.to_svg(barcode.code128("0202ARG0003")), data)
+        self.assertIn(self._svg("0202ARG0003-012"), data)
+        self.assertIn(self._svg("0202ARG0003-014"), data)
+        self.assertNotIn(self._svg("0202ARG0003"), data)
 
     def test_tag_unencodable(self):
         pickup = self._create_pickup(source=10)
         product = pickup.order.lines[0].product
-        product.sku = "ANEL" + appier.legacy.unichr(0xC9)
+        product.sku = "ANEL" + appier.legacy.unichr(0x100)
         product.save()
 
         headers = self._login()
 
-        # a code that can't be encoded (eg: with an accented letter) is
-        # shown with no barcode, instead of failing the whole tag
+        # a code that can't be encoded (eg: with a letter out of Latin-1)
+        # is shown with no code, instead of failing the whole tag
         response = self.app.get("/api/pickups/%d/tag" % pickup.id, headers=headers)
         data = response.data.decode("utf-8")
 
         self.assertEqual(response.code, 200)
         self.assertIn(product.sku, data)
-        self.assertEqual(data.count('class="tag-item-barcode"'), 1)
+        self.assertEqual(data.count('class="tag-item-code"'), 1)
 
     def test_tag_sync(self):
         pickup = self._create_pickup()
@@ -625,7 +635,9 @@ class PickupAPITest(unittest.TestCase):
             return dict(
                 object_id=object_id,
                 identifier="TRF00001",
-                transportation_slip=dict(identifier="TRS00001", atcud="LATE-00001"),
+                transportation_slip=dict(
+                    object_id=901, identifier="TRS00001", atcud="LATE-00001"
+                ),
             )
 
         self.app.omni_api["get_transfer"] = get_transfer
@@ -634,10 +646,12 @@ class PickupAPITest(unittest.TestCase):
         headers = self._login()
 
         # the transport slip not yet issued when the pickup was dispatched
-        # is retrieved for the tag, once (as it's then kept)
+        # is retrieved for the tag (with its QR code), once (as it's then
+        # kept)
         response = self.app.get("/api/pickups/%d/tag" % pickup.id, headers=headers)
         self.assertEqual(response.code, 200)
         self.assertIn("LATE-00001", response.data.decode("utf-8"))
+        self.assertIn(self._svg("SLIP-901"), response.data.decode("utf-8"))
 
         response = self.app.get("/api/pickups/%d/tag" % pickup.id, headers=headers)
         self.assertEqual(response.code, 200)
@@ -649,13 +663,65 @@ class PickupAPITest(unittest.TestCase):
         response = self.app.get("/api/pickups/%d/tag" % pickup.id)
 
         self.assertEqual(response.code, 403)
-        self.assertNotIn(b"Store pickup", response.data)
+        self.assertNotIn(b"STORE PICKUP", response.data)
 
         headers = self._login()
 
         response = self.app.get("/api/pickups/9999/tag", headers=headers)
 
         self.assertEqual(response.code, 404)
+
+    def test_tag_locale(self):
+        pickup = self._create_pickup(source=10)
+
+        headers = self._login()
+
+        # the tag is in the language set for the tags (eg: Portuguese), the
+        # names of the stores, items and customers being as they are
+        try:
+            appier.conf_s("PICKUP_TAG_LOCALE", "pt_pt")
+            response = self.app.get("/api/pickups/%d/tag" % pickup.id, headers=headers)
+        finally:
+            appier.conf_r("PICKUP_TAG_LOCALE")
+        data = response.data.decode("utf-8")
+
+        dot = appier.legacy.unichr(0xB7)
+        self.assertEqual(response.code, 200)
+        self.assertIn("RESERVA EM LOJA", data)
+        self.assertIn("Reservado na loja de levantamento, sem envio", data)
+        self.assertIn("LEVANTAR AT" + appier.legacy.unichr(0xC9), data)
+        self.assertIn(">MANTER SECO<", data)
+        self.assertIn(
+            "CONTE"
+            + appier.legacy.unichr(0xDA)
+            + "DO %s 2 ARTIGOS %s 3 UNIDADES" % (dot, dot),
+            data,
+        )
+        self.assertIn(" watch<", data)
+        self.assertNotIn("HOLD IN STORE", data)
+
+    def test_tag_logo(self):
+        pickup = self._create_pickup(source=10)
+
+        headers = self._login()
+
+        # the logo set for the tags is shown at their top (by its URL), the
+        # tags of no logo showing only the mark of budy
+        response = self.app.get("/api/pickups/%d/tag" % pickup.id, headers=headers)
+        self.assertNotIn("tag-logo", response.data.decode("utf-8"))
+
+        try:
+            appier.conf_s("STORE_LOGO", "https://example.com/store.png")
+            response = self.app.get("/api/pickups/%d/tag" % pickup.id, headers=headers)
+        finally:
+            appier.conf_r("STORE_LOGO")
+        data = response.data.decode("utf-8")
+
+        self.assertEqual(response.code, 200)
+        self.assertIn(
+            '<img class="tag-logo" src="https://example.com/store.png" alt="" />', data
+        )
+        self.assertIn("tag-budy", data)
 
     def test_tag_shop(self):
         norte, sul, este = self._create_stores()
@@ -681,7 +747,7 @@ class PickupAPITest(unittest.TestCase):
         headers = self._login()
 
         # the PDF is rendered by the headless service, from the tag page,
-        # with the size of the page of the tag (a 100 x 150 mm label)
+        # with the size of the page of the tag (a 101.6 x 152.4 mm label)
         try:
             appier.conf_s("BUDY_HEADLESS_URL", "https://headless.example.com")
             appier.conf_s("BUDY_HEADLESS_KEY", "secret")
@@ -789,11 +855,19 @@ class PickupAPITest(unittest.TestCase):
             get_transfer=lambda object_id: dict(
                 object_id=object_id,
                 identifier="TRF00001",
-                transportation_slip=dict(identifier="TRS00001", atcud="ABCD1234-00001"),
+                transportation_slip=dict(
+                    object_id=901, identifier="TRS00001", atcud="ABCD1234-00001"
+                ),
+            ),
+            qr_code_document=lambda object_id: barcode.to_png_matrix(
+                barcode.datamatrix("SLIP-%d" % object_id), scale=10
             ),
         )
 
         return budy.Pickup.create_s(order)
+
+    def _svg(self, value):
+        return barcode.to_svg_matrix(barcode.datamatrix(value))
 
     def _get(self, path, headers):
         response = self.app.get(path, headers=headers)

@@ -38,6 +38,13 @@ import appier_extras
 
 import budy
 
+from budy import barcode
+
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
+
 
 class PickupTest(unittest.TestCase):
     def setUp(self):
@@ -532,17 +539,22 @@ class PickupTest(unittest.TestCase):
 
         # a transfer with no transport slip in it uses its document code
         self.assertEqual(pickup.transport_slip, "TRS00009")
+        self.assertEqual(pickup.transport_slip_id, None)
         self.assertEqual(pickup.atcud, None)
 
         api["get_transfer"] = lambda object_id: dict(
             object_id=object_id,
             identifier="TRF00001",
             document_code="TRS00009",
-            transportation_slip=dict(identifier="TRS00009", atcud="WXYZ9876-00009"),
+            transportation_slip=dict(
+                object_id=909, identifier="TRS00009", atcud="WXYZ9876-00009"
+            ),
         )
         pickup.sync_transfer_s()
 
-        self.assertEqual(budy.Pickup.get(id=pickup.id).atcud, "WXYZ9876-00009")
+        pickup = budy.Pickup.get(id=pickup.id)
+        self.assertEqual(pickup.atcud, "WXYZ9876-00009")
+        self.assertEqual(pickup.transport_slip_id, 909)
 
         # a pickup with no transfer has nothing to retrieve
         norte = self._create_store("norte2", 11)
@@ -870,63 +882,325 @@ class PickupTest(unittest.TestCase):
         pickup = budy.Pickup.create_s(order)
 
         # the items are coded by their UPC-A code when valid, by their SKU
-        # (encoded as a Code 128) otherwise
+        # otherwise (both encoded as Data Matrix codes)
         items = pickup.tag_items()
 
         self.assertEqual(
-            [
-                (item["description"], item["quantity"], item["code"], item["upca"])
-                for item in items
-            ],
-            [
-                ("product", 2.0, "0202ARG0003", False),
-                ("product", 1.0, "036000291452", True),
-            ],
+            [(item["description"], item["quantity"], item["code"]) for item in items],
+            [("product", 2.0, "0202ARG0003"), ("product", 1.0, "036000291452")],
         )
 
-    def test_tag_xmpl(self):
+    def test_tag_slip(self):
+        if Image == None:
+            self.skipTest("Pillow is not available")
+
         pickup = self._create_dispatched()
-        budy.Pickup.get(id=pickup.id).sync_transfer_s()
-        pickup = budy.Pickup.get(id=pickup.id)
+
+        # the QR code of the transport slip is read from its image, as Omni
+        # draws it, so that the tag draws it again at its own size
+        self.assertEqual(pickup.transport_slip_id, 901)
+        self.assertEqual(pickup.tag_slip(), barcode.datamatrix("SLIP-901"))
+
+        # an image that fails to be retrieved (or read) leaves the tag with
+        # no QR code, as it's printed with the ATCUD of the slip anyway
+        def qr_code_document(object_id):
+            raise appier.OperationalError(message="Omni is unavailable")
+
+        self.app.omni_api["qr_code_document"] = qr_code_document
+        self.assertEqual(pickup.tag_slip(), None)
+
+        self.app.omni_api["qr_code_document"] = lambda object_id: b"invalid"
+        self.assertEqual(pickup.tag_slip(), None)
+
+        # a pickup with no transport slip (eg: carried with no transfer, or
+        # reserved in its store) has no QR code to print
+        norte = self._create_store("norte2", 11)
+        product = self._create_product(102, {11: 1})
+        order = self._create_order(norte, [(product, 1.0)])
+        self.assertEqual(budy.Pickup.create_s(order).tag_slip(), None)
+
+    def test_tag_data(self):
+        if Image == None:
+            self.skipTest("Pillow is not available")
+
+        pickup = self._create_dispatched()
+        data = pickup.tag_data()
+
+        # the stores with no code nor number are shown by the start of their
+        # name, the items and the QR code of the slip being the ones of the
+        # tag, with no logo and in English (the defaults)
+        self.assertEqual(data["store"], dict(code="NOR", number=None, name="norte"))
+        self.assertEqual(data["source"], dict(code="SUL", number=None, name="sul"))
+        self.assertEqual(data["items"], pickup.tag_items())
+        self.assertEqual((data["count"], data["more"], data["units"]), (1, 0, 1.0))
+        self.assertEqual(data["slip"], barcode.datamatrix("SLIP-901"))
+        self.assertEqual(data["logo"], None)
+        self.assertEqual(data["locale"], "en_us")
+
+        # the stores are shown by their code (as set in their meta), by their
+        # number (from their name) otherwise, with their number and name
+        store, source = pickup.store, pickup.source
+        store.name = "09-NorteShopping"
+        store.meta = dict(store.meta, code="NSH")
+        store.save()
+        source.name = "01-Porto"
+        source.save()
+
+        data = budy.Pickup.get(id=pickup.id).tag_data()
+        self.assertEqual(
+            data["store"], dict(code="NSH", number="09", name="NorteShopping")
+        )
+        self.assertEqual(data["source"], dict(code="01", number="01", name="Porto"))
+
+        source.name = "01"
+        source.save()
+
+        data = budy.Pickup.get(id=pickup.id).tag_data()
+        self.assertEqual(data["source"], dict(code="01", number=None, name="01"))
+
+        # the logo of the tags is the one of the store (as the brand), unless
+        # one is set for the tags, the language being set for the tags
+        try:
+            appier.conf_s("STORE_LOGO", "https://example.com/store.png")
+            appier.conf_s("PICKUP_TAG_LOCALE", "pt_pt")
+            data = pickup.tag_data()
+            self.assertEqual(data["logo"], "https://example.com/store.png")
+            self.assertEqual(data["locale"], "pt_pt")
+
+            appier.conf_s("PICKUP_TAG_LOGO", "https://example.com/tag.png")
+            self.assertEqual(pickup.tag_data()["logo"], "https://example.com/tag.png")
+        finally:
+            appier.conf_r("STORE_LOGO")
+            appier.conf_r("PICKUP_TAG_LOGO")
+            appier.conf_r("PICKUP_TAG_LOCALE")
+
+        # an in-store reservation has no source (and route) in its tag, and
+        # an order with more items than the grid of the tag lists the first
+        # ones, the last place counting the ones left out
+        norte = self._create_store("norte2", 11)
+        products = [self._create_product(200 + index, {11: 2}) for index in range(13)]
+        quantities = [2.0] + [1.0] * 12
+        order = self._create_order(norte, list(zip(products, quantities)))
+        data = budy.Pickup.create_s(order).tag_data()
+
+        self.assertEqual(data["source"], None)
+        self.assertEqual(len(data["items"]), 11)
+        self.assertEqual((data["count"], data["more"], data["units"]), (13, 2, 14.0))
+        self.assertEqual(data["slip"], None)
+
+    def test_tag_xmpl(self):
+        if Image == None:
+            self.skipTest("Pillow is not available")
+
+        pickup = self._create_dispatched()
         product = pickup.order.lines[0].product
         product.short_description = "Argola & Prata"
         product.sku = "0202ARG0003"
         product.save()
 
-        # the tag is a 100 x 150 mm XMPL document, with the stores, the
-        # transfer (with its slip and ATCUD), the order and the items, the
-        # barcodes being images (PNG, base64 encoded), the texts escaped
+        # the tag is a 101.6 x 152.4 mm (4 x 6 in) XMPL document, declaring
+        # its fonts, with the stores, the order (with its customer and its
+        # transfer) and the items, the codes and pictures being images (PNG,
+        # base64 encoded), the texts escaped
         data = budy.Pickup.get(id=pickup.id).tag_xmpl()
         text = data.decode("utf-8")
+        dot, times = appier.legacy.unichr(0xB7), appier.legacy.unichr(0xD7)
 
         self.assertEqual(
             text.startswith('<?xml version="1.0" encoding="UTF-8"?>'), True
         )
-        self.assertIn('width="1000" height="1500"', text)
-        self.assertIn("STORE PICKUP", text)
-        self.assertIn("FROM sul", text)
-        self.assertIn("TO norte", text)
-        self.assertIn("TRF00001", text)
-        self.assertIn("SLIP TRS00001", text)
-        self.assertIn("ATCUD ABCD1234-00001", text)
+        self.assertIn('width="1016" height="1524"', text)
+        self.assertIn('<font name="Montserrat" style="bold" url="', text)
+        self.assertIn("/static/fonts/liberation-mono-bold.ttf", text)
+        self.assertIn("S T O R E   P I C K U P", text)
+        self.assertIn(">NOR</text>", text)
+        self.assertIn(">SUL</text>", text)
+        self.assertIn(">NORTE</text>", text)
         self.assertIn(pickup.order.reference, text)
-        self.assertIn("Argola &amp; Prata", text)
-        self.assertEqual(text.count("<image "), 3)
-        source = text.split('source="')[1].split('"')[0]
-        self.assertEqual(base64.b64decode(source)[:4], b"\x89PNG")
+        self.assertIn("FIRST NAME LAST NAME", text)
+        self.assertIn("TRANSFER TRF00001 %s ATCUD ABCD1234-00001" % dot, text)
+        self.assertIn("CONTENTS %s 1 ITEM" % dot, text)
+        self.assertIn("1%s Argola &amp; Prata" % times, text)
+        self.assertIn(">0202ARG0003</text>", text)
+
+        # the images are the mark of budy, the arrow of the route, the two
+        # rules, the codes of the order, of the slip and of the item, the
+        # date boxes and the four handling hints
+        self.assertEqual(text.count("<image "), 12)
+        sources = [value.split('"')[0] for value in text.split('source="')[1:]]
+        for source in sources:
+            self.assertEqual(base64.b64decode(source)[:4], b"\x89PNG")
+        for rows, scale in (
+            (barcode.datamatrix(pickup.order.reference), 4),
+            (barcode.datamatrix("SLIP-901"), 2),
+            (barcode.datamatrix("0202ARG0003"), 2),
+        ):
+            data = barcode.to_png_matrix(rows, scale=scale)
+            self.assertIn(appier.legacy.str(base64.b64encode(data)), sources)
 
     def test_tag_xmpl_reserve(self):
+        if Image == None:
+            self.skipTest("Pillow is not available")
+
         norte = self._create_store("norte", 10)
         product = self._create_product(100, {10: 1})
         order = self._create_order(norte, [(product, 1.0)])
 
-        # an in-store reservation has a hold tag, with no transfer
+        # an in-store reservation has a hold tag, with no route nor transfer,
+        # its item with no code (no SKU nor product ID) having no Data Matrix
+        # code, as the other images (the mark, the storefront, the rules, the
+        # code of the order, the date boxes and the hints) are printed
+        text = budy.Pickup.create_s(order).tag_xmpl().decode("utf-8")
+        dot = appier.legacy.unichr(0xB7)
+
+        self.assertIn("H O L D   I N   S T O R E", text)
+        self.assertIn("Held at the pickup store, no shipping", text)
+        self.assertIn("HELD IN STORE %s NO SHIPPING" % dot, text)
+        self.assertNotIn("TRANSFER", text)
+        self.assertIn('font_size="6">-</text>', text)
+        self.assertEqual(text.count("<image "), 10)
+
+    def test_tag_xmpl_carried(self):
+        if Image == None:
+            self.skipTest("Pillow is not available")
+
+        appier.conf_s("PICKUP_TRANSFER", False)
+        pickup = self._create_dispatched()
+
+        # a pickup carried with no Omni transfer has no transfer (nor QR code
+        # of its slip) in its tag, and a source still to be assigned is shown
+        # with no code, the order of the tag listing the items it can hold
+        text = pickup.tag_xmpl().decode("utf-8")
+        dot = appier.legacy.unichr(0xB7)
+
+        self.assertIn("CARRIED BY THE SHOP %s NO TRANSFER" % dot, text)
+        self.assertEqual(text.count("<image "), 10)
+
+        norte = budy.Store.get(id=pickup.store.id)
+        products = [self._create_product(200 + index, None) for index in range(13)]
+        for index, product in enumerate(products):
+            product.sku = "0202ARG%04d" % index
+            product.save()
+        order = self._create_order(norte, [(product, 1.0) for product in products])
         text = budy.Pickup.create_s(order).tag_xmpl().decode("utf-8")
 
-        self.assertIn("HOLD IN STORE", text)
-        self.assertIn("AT norte", text)
-        self.assertNotIn("SLIP", text)
-        self.assertEqual(text.count("<image "), 1)
+        self.assertIn(">-</text>", text)
+        self.assertIn("CONTENTS %s 13 ITEMS %s 13 UNITS" % (dot, dot), text)
+        self.assertIn("and 2 more items, in the order", text)
+        self.assertEqual(text.count("<image "), 10 + 11)
+
+    def test_tag_xmpl_locale(self):
+        if Image == None:
+            self.skipTest("Pillow is not available")
+
+        norte = self._create_store("norte", 10)
+        product = self._create_product(100, {10: 1})
+        order = self._create_order(norte, [(product, 1.0)])
+        pickup = budy.Pickup.create_s(order)
+        dot = appier.legacy.unichr(0xB7)
+
+        # the texts of the tag are in the language set for the tags, the
+        # languages with no translation keeping them in English
+        try:
+            appier.conf_s("PICKUP_TAG_LOCALE", "pt_pt")
+            text = pickup.tag_xmpl().decode("utf-8")
+            appier.conf_s("PICKUP_TAG_LOCALE", "fr_fr")
+            other = pickup.tag_xmpl().decode("utf-8")
+        finally:
+            appier.conf_r("PICKUP_TAG_LOCALE")
+
+        self.assertIn("R E S E R V A   E M   L O J A", text)
+        self.assertIn("Reservado na loja de levantamento, sem envio", text)
+        self.assertIn("RESERVADO EM LOJA %s SEM ENVIO" % dot, text)
+        self.assertIn("LEVANTAR AT" + appier.legacy.unichr(0xC9), text)
+        self.assertIn(">VALIOSO<", text)
+        self.assertIn(">PARA CIMA<", text)
+        self.assertIn(
+            "CONTE" + appier.legacy.unichr(0xDA) + "DO %s 1 ARTIGO" % dot, text
+        )
+        self.assertNotIn("HOLD", text)
+
+        self.assertIn("H O L D   I N   S T O R E", other)
+        self.assertIn(">THIS WAY UP<", other)
+
+    def test_tag_xmpl_logo(self):
+        if Image == None:
+            self.skipTest("Pillow is not available")
+
+        norte = self._create_store("norte", 10)
+        product = self._create_product(100, {10: 1})
+        order = self._create_order(norte, [(product, 1.0)])
+        pickup = budy.Pickup.create_s(order)
+
+        # a logo in a light color (half of it, the other half transparent)
+        # as most logos of brands are drawn
+        image = Image.new("RGBA", (40, 10), (0, 0, 0, 0))
+        image.paste((150, 120, 210, 255), (0, 0, 20, 10))
+        buffer = appier.legacy.BytesIO()
+        image.save(buffer, "PNG")
+        urls = []
+
+        def get(url, *args, **kwargs):
+            urls.append(url)
+            if url.endswith("/broken.png"):
+                raise appier.OperationalError(message="Not Found")
+            return buffer.getvalue()
+
+        _get = appier.get
+        appier.get = get
+        try:
+            text = pickup.tag_xmpl().decode("utf-8")
+            appier.conf_s("STORE_LOGO", "https://example.com/store.png")
+            logo = pickup.tag_xmpl().decode("utf-8")
+            appier.conf_s("PICKUP_TAG_LOGO", "https://example.com/broken.png")
+            broken = pickup.tag_xmpl().decode("utf-8")
+        finally:
+            appier.get = _get
+            appier.conf_r("STORE_LOGO")
+            appier.conf_r("PICKUP_TAG_LOGO")
+
+        # the logo of the store is printed at the top left, at the height of
+        # the logo of the tag (24 pixels), in black where it's not white
+        self.assertEqual(
+            urls, ["https://example.com/store.png", "https://example.com/broken.png"]
+        )
+        self.assertEqual(logo.count("<image "), text.count("<image ") + 1)
+        block = logo.split('<block x="227" y="227" width="960" height="240">')[1]
+        source = block.split('source="')[1].split('"')[0]
+        image = Image.open(appier.legacy.BytesIO(base64.b64decode(source)))
+        self.assertEqual(image.mode, "RGBA")
+        self.assertEqual(image.size, (96, 24))
+        self.assertEqual(image.getpixel((10, 12)), (0, 0, 0, 255))
+        self.assertEqual(image.getpixel((80, 12)), (255, 255, 255, 255))
+
+        # a logo that fails to be retrieved leaves the tag with no logo, as
+        # it's printed anyway
+        self.assertEqual(broken, text)
+
+    def test_tag_xmpl_sync(self):
+        if Image == None:
+            self.skipTest("Pillow is not available")
+
+        api, _payloads = self._build_api()
+        get_transfer = api["get_transfer"]
+        api["get_transfer"] = lambda object_id: dict(
+            object_id=object_id, identifier="TRF%05d" % object_id
+        )
+        pickup = self._create_dispatched(api=api)
+        dot = appier.legacy.unichr(0xB7)
+
+        self.assertEqual(pickup.atcud, None)
+        self.assertEqual(pickup.transport_slip_id, None)
+
+        # the transport slip not yet issued when the pickup was dispatched is
+        # retrieved for the tag, with its ATCUD and its QR code, and kept
+        api["get_transfer"] = get_transfer
+        text = pickup.tag_xmpl().decode("utf-8")
+
+        self.assertIn("TRANSFER TRF00001 %s ATCUD ABCD1234-00001" % dot, text)
+        data = barcode.to_png_matrix(barcode.datamatrix("SLIP-901"), scale=2)
+        self.assertIn(appier.legacy.str(base64.b64encode(data)), text)
+        self.assertEqual(budy.Pickup.get(id=pickup.id).transport_slip_id, 901)
 
     def test_notify(self):
         pickup = self._create_ready()
@@ -1034,6 +1308,29 @@ class PickupTest(unittest.TestCase):
         budy.Order.get(id=pickup.order.id).mark_received_s()
         self.assertEqual(budy.Pickup.get(id=pickup.id).is_delivered, True)
 
+    def test_customer(self):
+        norte = self._create_store("norte", 10)
+        product = self._create_product(100, {10: 1})
+        order = self._create_order(norte, [(product, 1.0)])
+        pickup = budy.Pickup.create_s(order)
+
+        # the customer is named by the billing address of the order, with
+        # the names it has (if any)
+        self.assertEqual(pickup.customer, "first name last name")
+
+        address = order.billing_address
+        address.last_name = ""
+        address.save(validate=False)
+        self.assertEqual(budy.Pickup.get(id=pickup.id).customer, "first name")
+
+        address.first_name = ""
+        address.save(validate=False)
+        self.assertEqual(budy.Pickup.get(id=pickup.id).customer, None)
+
+        order.billing_address = None
+        order.save()
+        self.assertEqual(budy.Pickup.get(id=pickup.id).customer, None)
+
     def _create_store(self, name, omni_id):
         store = budy.Store(name=name, currency_code="EUR")
         if omni_id:
@@ -1125,15 +1422,23 @@ class PickupTest(unittest.TestCase):
                 identifier="TRF%05d" % object_id,
                 document_code="TRS%05d" % object_id,
                 transportation_slip=dict(
+                    object_id=900 + object_id,
                     identifier="TRS%05d" % object_id,
                     atcud="ABCD1234-%05d" % object_id,
                 ),
             )
 
+        def qr_code_document(object_id):
+            # the image of the QR code of the slip, as Omni draws it (ten
+            # pixels per module), as the one of a Data Matrix code here
+            rows = barcode.datamatrix("SLIP-%d" % object_id)
+            return barcode.to_png_matrix(rows, scale=10)
+
         api = appier.MockObject(
             payloads=payloads,
             create_transfer=create_transfer,
             get_transfer=get_transfer,
+            qr_code_document=qr_code_document,
         )
         self.app.omni_api = api
         return api, payloads

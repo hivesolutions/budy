@@ -1,0 +1,16 @@
+{
+    "Store pickup": "Levantamento em loja",
+    "Hold in store": "Reserva em loja",
+    "Held at the pickup store, no shipping": "Reservado na loja de levantamento, sem envio",
+    "Transfer %s · ATCUD %s": "Transferência %s · ATCUD %s",
+    "Carried by the shop · no transfer": "Transportado pela loja · sem transferência",
+    "Held in store · no shipping": "Reservado em loja · sem envio",
+    "Collect by": "Levantar até",
+    "Valuable": "Valioso",
+    "Fragile": "Frágil",
+    "Keep dry": "Manter seco",
+    "This way up": "Para cima",
+    "Contents · %s items · %s units": "Conteúdo · %s artigos · %s unidades",
+    "Contents · 1 item": "Conteúdo · 1 artigo",
+    "and %s more items, in the order": "e mais %s artigos, na encomenda"
+}

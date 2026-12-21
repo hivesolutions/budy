@@ -366,17 +366,7 @@ class PickupAPIController(root.RootAPIController):
         return pickups
 
     def _summary(self, pickup):
-        # names the customer by the billing address of the order, as the
-        # shipping address of a pickup order is the one of its store
         order = pickup.order
-        address = order.billing_address
-        name = (
-            " ".join(
-                value for value in (address.first_name, address.last_name) if value
-            )
-            if address
-            else None
-        )
         return dict(
             id=pickup.id,
             status=pickup.status,
@@ -388,7 +378,7 @@ class PickupAPIController(root.RootAPIController):
                 id=order.id,
                 reference=order.reference,
                 email=order.email,
-                customer=name or None,
+                customer=pickup.customer,
                 status=order.status,
                 total=order.total,
                 currency=order.currency,
@@ -455,26 +445,22 @@ class PickupAPIController(root.RootAPIController):
         for pickup in pickups:
             # retrieves the transport slip of the transfer in case it was
             # not yet issued by Omni when the pickup was dispatched, so that
-            # the tag shows it (and its ATCUD) to travel with the parcel
-            if pickup.transfer_id and not pickup.atcud:
+            # the tag shows it (its ATCUD and QR code) to travel with the parcel
+            if pickup.transfer_id and not (pickup.atcud and pickup.transport_slip_id):
                 pickup._sync_transfer()
 
-            items = pickup.tag_items()
-            for item in items:
-                item["barcode"] = self._barcode(item["code"], upca=item["upca"])
+            tag = pickup.tag_data()
+            for item in tag["items"]:
+                item["barcode"] = self._barcode(item["code"])
                 item["quantity"] = self._format_quantity(item["quantity"])
-            tags.append(
-                dict(
-                    pickup=pickup,
-                    order=pickup.order,
-                    items=items,
-                    units=self._format_quantity(
-                        sum(line.quantity for line in pickup.order.lines)
-                    ),
-                    transfer_barcode=self._barcode(pickup.transfer_code),
-                    order_barcode=self._barcode(pickup.order.reference),
-                )
+            tag.update(
+                pickup=pickup,
+                order=pickup.order,
+                units=self._format_quantity(tag["units"]),
+                order_barcode=self._barcode(pickup.order.reference),
+                slip_barcode=self._matrix(tag["slip"]),
             )
+            tags.append(tag)
         title = " ".join(tag["order"].reference for tag in tags) + " Tag"
         return self.template("report/tag.html.tpl", tags=tags, title=title)
 
@@ -499,14 +485,21 @@ class PickupAPIController(root.RootAPIController):
             ),
         )
 
-    def _barcode(self, value, upca=False):
+    def _barcode(self, value):
         if not value:
             return None
         try:
-            modules = barcode.upca(value) if upca else barcode.code128(value)
+            rows = barcode.datamatrix(value)
         except ValueError:
             return None
-        return barcode.to_svg(modules)
+        return self._matrix(rows)
+
+    def _matrix(self, rows):
+        # the SVG image of a 2D code with its size in modules, as the size
+        # of the code in the tag is its number of modules by their size
+        if not rows:
+            return None
+        return dict(svg=barcode.to_svg_matrix(rows), size=len(rows))
 
     def _format_quantity(self, quantity):
         quantity_int = int(quantity)
