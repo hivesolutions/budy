@@ -895,22 +895,56 @@ class PickupTest(unittest.TestCase):
             self.skipTest("Pillow is not available")
 
         pickup = self._create_dispatched()
-
-        # the QR code of the transport slip is read from its image, as Omni
-        # draws it, so that the tag draws it again at its own size
-        self.assertEqual(pickup.transport_slip_id, 901)
-        self.assertEqual(pickup.tag_slip(), barcode.datamatrix("SLIP-901"))
+        qr_code_document = self.app.omni_api["qr_code_document"]
+        calls = []
 
         # an image that fails to be retrieved (or read) leaves the tag with
-        # no QR code, as it's printed with the ATCUD of the slip anyway
-        def qr_code_document(object_id):
+        # no QR code, as it's printed with the ATCUD of the slip anyway, and
+        # nothing is kept, for the image to be retrieved again
+        def unavailable(object_id):
             raise appier.OperationalError(message="Omni is unavailable")
 
-        self.app.omni_api["qr_code_document"] = qr_code_document
+        self.app.omni_api["qr_code_document"] = unavailable
         self.assertEqual(pickup.tag_slip(), None)
 
         self.app.omni_api["qr_code_document"] = lambda object_id: b"invalid"
         self.assertEqual(pickup.tag_slip(), None)
+        self.assertEqual(budy.Pickup.get(id=pickup.id).transport_slip_qr, None)
+
+        # the QR code of the transport slip is read from its image, as Omni
+        # draws it, so that the tag draws it again at its own size, and then
+        # kept, the tag being printed again with no request to Omni
+        def counted(object_id):
+            calls.append(object_id)
+            return qr_code_document(object_id)
+
+        self.app.omni_api["qr_code_document"] = counted
+        self.assertEqual(pickup.transport_slip_id, 901)
+        self.assertEqual(pickup.tag_slip(), barcode.datamatrix("SLIP-901"))
+        pickup = budy.Pickup.get(id=pickup.id)
+        self.assertEqual(pickup.transport_slip_qr, barcode.datamatrix("SLIP-901"))
+        self.assertEqual(pickup.tag_slip(), barcode.datamatrix("SLIP-901"))
+        self.assertEqual(calls, [901])
+
+        # the slip synced again keeps its QR code, a slip issued again (with
+        # another ID) having its own one read
+        pickup.sync_transfer_s()
+        pickup = budy.Pickup.get(id=pickup.id)
+        self.assertEqual(pickup.tag_slip(), barcode.datamatrix("SLIP-901"))
+        self.assertEqual(calls, [901])
+
+        self.app.omni_api["get_transfer"] = lambda object_id: dict(
+            object_id=object_id,
+            identifier="TRF00001",
+            transportation_slip=dict(
+                object_id=902, identifier="TRS00002", atcud="ABCD1234-00002"
+            ),
+        )
+        pickup.sync_transfer_s()
+        pickup = budy.Pickup.get(id=pickup.id)
+        self.assertEqual(pickup.transport_slip_qr, None)
+        self.assertEqual(pickup.tag_slip(), barcode.datamatrix("SLIP-902"))
+        self.assertEqual(calls, [901, 902])
 
         # a pickup with no transport slip (eg: carried with no transfer, or
         # reserved in its store) has no QR code to print

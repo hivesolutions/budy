@@ -222,6 +222,15 @@ class Pickup(base.BudyBase):
         printed in the tag of the pickup""",
     )
 
+    transport_slip_qr = appier.field(
+        type=list,
+        safe=True,
+        description="Transport Slip QR",
+        observations="""The modules of the QR code of the transport slip
+        (its rows of ones and zeros), read once from the image that Omni
+        draws, as the tag of the pickup is printed and printed again""",
+    )
+
     atcud = appier.field(
         index="hashed",
         safe=True,
@@ -509,13 +518,19 @@ class Pickup(base.BudyBase):
         # the instance may be stale, the pickup having been changed while Omni
         # was being asked (eg: expired by the bot), so that such changes are
         # not overwritten by the (complete) save of the stale instance
-        self._set_fields(
+        values = dict(
             transfer_code=transfer.get("identifier", self.transfer_code),
             transport_slip=slip.get("identifier", None)
             or transfer.get("document_code", None),
             transport_slip_id=slip.get("object_id", None),
             atcud=slip.get("atcud", None),
         )
+
+        # forgets the QR code of a former transport slip (eg: one voided
+        # and issued again), as it's the one of the current slip that's read
+        if not values["transport_slip_id"] == self.transport_slip_id:
+            values["transport_slip_qr"] = None
+        self._set_fields(**values)
 
     @appier.operation(name="Receive")
     def receive_s(self):
@@ -714,6 +729,10 @@ class Pickup(base.BudyBase):
         of the pickup, as Omni draws it (according to the AT rules), read
         from its image so that the tag draws it again at its own size.
 
+        The modules are read from Omni once and then kept in the pickup,
+        so that the tag is printed (and printed again, or with the tags
+        of other pickups) with no request to Omni.
+
         :rtype: list
         :return: The rows of the modules of the QR code, or none in case
         the pickup has no transport slip or its QR code is not available
@@ -724,16 +743,20 @@ class Pickup(base.BudyBase):
 
         if not self.transport_slip_id:
             return None
+        if self.transport_slip_qr:
+            return self.transport_slip_qr
         api = self.owner.get_omni_api()
         try:
             data = api.qr_code_document(self.transport_slip_id)
-            return barcode.from_png_matrix(data)
+            rows = barcode.from_png_matrix(data)
         except Exception as exception:
             self.logger.warning(
                 "Problem retrieving QR code of pickup %s - %s ..."
                 % (self.id, exception)
             )
             return None
+        self._set_fields(transport_slip_qr=rows)
+        return rows
 
     def tag_data(self):
         """
