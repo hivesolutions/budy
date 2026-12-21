@@ -195,6 +195,15 @@ DATAMATRIX_POLY = 301
 """ The primitive polynomial (x^8 + x^5 + x^3 + x^2 + 1) of the
 Galois field of the error correction of Data Matrix """
 
+MATRIX_PIXELS = 4096
+""" The largest width (or height) in pixels of an image of a 2D
+code that is read, bounding the work and memory of its reading """
+
+MATRIX_MODULES = (10, 177)
+""" The smallest and the largest number of modules of a side of a
+2D code that is read, the ones of the smallest Data Matrix codes
+and of the largest QR codes (of version 40) """
+
 
 def code128(value):
     """
@@ -480,7 +489,9 @@ def from_png_matrix(data):
     the runs of a sample of the rows of the image, the modules being
     read at their centers, an image whose modules are not squares of
     whole pixels (of at least two), as one scaled or cropped, being
-    refused, instead of its modules being read wrong.
+    refused, instead of its modules being read wrong, as well as an
+    image smaller than any 2D code (eg: a blank one) or larger than any
+    of them (that would take too long to read).
 
     :type data: String
     :param data: The binary contents of the PNG image of the code.
@@ -491,8 +502,11 @@ def from_png_matrix(data):
 
     from PIL import Image
 
-    image = Image.open(appier.legacy.BytesIO(data)).convert("L")
+    image = Image.open(appier.legacy.BytesIO(data))
     width, height = image.size
+    if max(width, height) > MATRIX_PIXELS:
+        raise ValueError("Image of 2D code too large")
+    image = image.convert("L")
     pixels = image.load()
 
     size = 0
@@ -505,6 +519,9 @@ def from_png_matrix(data):
             start = x
     if size < 2 or width % size or height % size:
         raise ValueError("Invalid image of 2D code")
+    smallest, largest = MATRIX_MODULES
+    if min(width, height) // size < smallest or max(width, height) // size > largest:
+        raise ValueError("Invalid size of 2D code")
 
     return [
         "".join(

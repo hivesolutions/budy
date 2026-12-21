@@ -310,3 +310,25 @@ class BarcodeTest(unittest.TestCase):
         buffer = appier.legacy.BytesIO()
         cropped.save(buffer, "PNG")
         self.assertRaises(ValueError, barcode.from_png_matrix, buffer.getvalue())
+
+        # the images larger than any 2D code, in pixels or in modules, are
+        # not read (as their reading would take too long), nor the ones of
+        # fewer modules than any (eg: a blank one), the largest QR code (of
+        # 177 modules) and the smallest Data Matrix code being read
+        buffer = appier.legacy.BytesIO()
+        Image.new("L", (4100, 2), 255).save(buffer, "PNG")
+        self.assertRaises(ValueError, barcode.from_png_matrix, buffer.getvalue())
+
+        buffer = appier.legacy.BytesIO()
+        Image.new("L", (100, 100), 255).save(buffer, "PNG")
+        self.assertRaises(ValueError, barcode.from_png_matrix, buffer.getvalue())
+
+        rows = barcode.datamatrix("1")
+        self.assertEqual(barcode.from_png_matrix(barcode.to_png_matrix(rows)), rows)
+
+        rows = ["10" * 89] * 178
+        data = barcode.to_png_matrix(rows)
+        self.assertRaises(ValueError, barcode.from_png_matrix, data)
+
+        rows = ["10" * 88 + "1"] * 177
+        self.assertEqual(barcode.from_png_matrix(barcode.to_png_matrix(rows)), rows)
