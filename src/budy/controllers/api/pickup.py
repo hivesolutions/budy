@@ -55,6 +55,11 @@ ACTIONS = dict(
 with the operation of the pickup it runs, with the parameters of the
 request (eg: the code of the hand-over) """
 
+EAGER = ("order", "store", "source")
+""" The references loaded with the pickups of a page, at once for all
+of them (the order with its own ones, eg: its billing address), as
+they're shown by the list """
+
 LIST_STAGES = (
     "to_source",
     "to_dispatch",
@@ -66,6 +71,10 @@ LIST_STAGES = (
 )
 """ The stages listed (and counted) by the admin, by the order of the
 flow of the pickups, besides the overdue ones and all of them """
+
+MAX_PICKUPS = 100
+""" The maximum number of pickups of a page of the list, bounding
+the work that a request triggers """
 
 MAX_TAGS = 100
 """ The maximum number of pickups whose tags are printed (or shown)
@@ -81,6 +90,11 @@ class PickupAPIController(root.RootAPIController):
         order = self.field("order", cast=int)
         skip = self.field("skip", 0, cast=int)
         limit = self.field("limit", 25, cast=int)
+        appier.verify(
+            skip >= 0 and 0 < limit <= MAX_PICKUPS,
+            message="Invalid page, at most %d pickups are listed at once" % MAX_PICKUPS,
+            code=400,
+        )
         pickups, total = self._find(
             stage,
             shop=self._viewing(),
@@ -121,10 +135,12 @@ class PickupAPIController(root.RootAPIController):
         self._verify_scope(pickup)
 
         # receives the parcel of the pickup in transit when scanned at its
-        # pickup store (or by the back office), opening the pickup otherwise
-        # (eg: the order of a pickup ready at the counter)
+        # pickup store, the one of the account or the one the back office is
+        # viewing as, opening the pickup otherwise (eg: a parcel scanned at
+        # the store that sends it, or a pickup ready at the counter)
         shop = self._shop()
-        is_receiver = not shop or shop.id == pickup.store.id
+        store_id = shop.id if shop else object.get("store", None)
+        is_receiver = store_id == pickup.store.id
         action = "opened"
         if pickup.status == "in_transit" and is_receiver:
             pickup.receive_s()
@@ -135,10 +151,15 @@ class PickupAPIController(root.RootAPIController):
     @appier.ensure(token="admin")
     def print_tags(self):
         object = appier.get_object()
+        pickups = self._pickups(object.get("ids", None))
+
+        # loads the pictures of the tags (eg: the logo) only once, as they're
+        # the same for every tag
+        pictures = budy.Pickup.tag_pictures()
         results = []
-        for pickup in self._pickups(object.get("ids", None)):
+        for pickup in pickups:
             try:
-                job = pickup.print_tag_s()
+                job = pickup.print_tag_s(pictures=pictures)
             except Exception as exception:
                 message = getattr(exception, "message", None) or str(exception)
                 results.append(dict(id=pickup.id, printed=False, message=message))
@@ -163,7 +184,7 @@ class PickupAPIController(root.RootAPIController):
     @appier.route("/api/pickups/<int:id>", "GET", json=True)
     @appier.ensure(token="admin")
     def show(self, id):
-        pickup = budy.Pickup.get(id=id)
+        pickup = budy.Pickup.get_v(id=id)
         self._verify_scope(pickup)
         return self._detail(pickup)
 
@@ -173,7 +194,7 @@ class PickupAPIController(root.RootAPIController):
         appier.verify(
             action in ACTIONS, message="Invalid action '%s'" % action, code=400
         )
-        pickup = budy.Pickup.get(id=id)
+        pickup = budy.Pickup.get_v(id=id)
         self._verify_scope(pickup)
         ACTIONS[action](pickup, appier.get_object())
         pickup = budy.Pickup.get(id=id)
@@ -243,11 +264,12 @@ class PickupAPIController(root.RootAPIController):
         ones, all of them or the overdue ones), of the provided store (the
         ones it hosts or sends), matching the query (the reference or
         email of the order, or the transfer of the pickup), with the total
-        of the pickups found.
+        of the pickups found, all of them in the views of the account.
 
         The active pickups are the oldest first (as they're worked by
-        their age), the other ones the newest first, only the pickups of
-        the page being loaded, as the pickups closed pile up with time.
+        their age), as well as the ones of each active stage, the other
+        ones the newest first, only the pickups of the page being loaded,
+        as the pickups closed pile up with time.
 
         :type stage: String
         :param stage: The stage of the pickups, `active`, `overdue`,
@@ -287,20 +309,17 @@ class PickupAPIController(root.RootAPIController):
         if order:
             kwargs["order"] = order
         if query:
-            orders = budy.Order.find(reference=query, eager_l=False) + budy.Order.find(
-                email=query, eager_l=False
+            orders = budy.Order.find_v(
+                reference=query, eager_l=False
+            ) + budy.Order.find_v(email=query, eager_l=False)
+            pickups = budy.Pickup.find_v(transfer_code=query, eager_l=False)
+            pickups += budy.Pickup.find_v(
+                order={"$in": [_order.id for _order in orders]}, eager_l=False
             )
-            transfers = budy.Pickup.find(transfer_code=query, eager_l=False)
-            kwargs["id"] = {
-                "$in": [pickup.id for pickup in transfers]
-                + [
-                    pickup.id
-                    for _order in orders
-                    for pickup in budy.Pickup.find(order=_order.id, eager_l=False)
-                ]
-            }
+            kwargs["id"] = {"$in": [pickup.id for pickup in pickups]}
 
-        sort = [("id", 1 if stage in ("active", "overdue") else -1)]
+        is_active = stage in ("active", "overdue") + budy.Pickup.ACTIVE_STAGES
+        sort = [("id", 1 if is_active else -1)]
         end = skip + limit if limit else None
 
         # the overdue pickups are the ready ones past their deadline, as
@@ -319,27 +338,33 @@ class PickupAPIController(root.RootAPIController):
                 kwargs[name] = shop
                 ids.update(
                     pickup["id"]
-                    for pickup in budy.Pickup.find(
+                    for pickup in budy.Pickup.find_v(
                         fields=("id",), map=True, fill=False, build=False, **kwargs
                     )
                 )
                 del kwargs[name]
             ids = sorted(ids, reverse=sort[0][1] == -1)
             page = ids[skip:end]
-            pickups = budy.Pickup.find(id={"$in": page}, sort=sort) if page else []
+            pickups = (
+                budy.Pickup.find_v(id={"$in": page}, eager=EAGER, sort=sort)
+                if page
+                else []
+            )
             return pickups, len(ids)
 
-        pickups = budy.Pickup.find(sort=sort, skip=skip, limit=limit, **kwargs)
-        return pickups, budy.Pickup.count(**kwargs)
+        pickups = budy.Pickup.find_v(
+            eager=EAGER, sort=sort, skip=skip, limit=limit, **kwargs
+        )
+        return pickups, budy.Pickup.count_v(**kwargs)
 
     def _count(self, statuses, shop=None):
         kwargs = dict(status={"$in": list(statuses)})
         if not shop:
-            return budy.Pickup.count(**kwargs)
+            return budy.Pickup.count_v(**kwargs)
         return (
-            budy.Pickup.count(store=shop, **kwargs)
-            + budy.Pickup.count(source=shop, **kwargs)
-            - budy.Pickup.count(store=shop, source=shop, **kwargs)
+            budy.Pickup.count_v(store=shop, **kwargs)
+            + budy.Pickup.count_v(source=shop, **kwargs)
+            - budy.Pickup.count_v(store=shop, source=shop, **kwargs)
         )
 
     def _pickups(self, ids):
@@ -360,7 +385,7 @@ class PickupAPIController(root.RootAPIController):
             raise appier.OperationalError(message="Invalid pickup IDs", code=400)
         pickups = []
         for id in ids:
-            pickup = budy.Pickup.get(id=id)
+            pickup = budy.Pickup.get_v(id=id)
             self._verify_scope(pickup)
             pickups.append(pickup)
         return pickups
@@ -392,6 +417,7 @@ class PickupAPIController(root.RootAPIController):
             atcud=pickup.atcud,
             return_code=pickup.return_code,
             created=pickup.created,
+            since=pickup.since,
             dispatch_date=pickup.dispatch_date,
             receive_date=pickup.receive_date,
             ready_date=pickup.ready_date,
@@ -443,21 +469,13 @@ class PickupAPIController(root.RootAPIController):
     def _tags(self, pickups):
         tags = []
         for pickup in pickups:
-            # retrieves the transport slip of the transfer in case it was
-            # not yet issued by Omni when the pickup was dispatched, so that
-            # the tag shows it (its ATCUD and QR code) to travel with the parcel
-            if pickup.transfer_id and not (pickup.atcud and pickup.transport_slip_id):
-                pickup._sync_transfer()
-
             tag = pickup.tag_data()
             for item in tag["items"]:
-                item["barcode"] = self._barcode(item["code"])
-                item["quantity"] = self._format_quantity(item["quantity"])
+                item["barcode"] = self._matrix(item["rows"])
             tag.update(
                 pickup=pickup,
                 order=pickup.order,
-                units=self._format_quantity(tag["units"]),
-                order_barcode=self._barcode(pickup.order.reference),
+                order_barcode=self._matrix(tag["rows"]),
                 slip_barcode=self._matrix(tag["slip"]),
             )
             tags.append(tag)
@@ -485,24 +503,9 @@ class PickupAPIController(root.RootAPIController):
             ),
         )
 
-    def _barcode(self, value):
-        if not value:
-            return None
-        try:
-            rows = barcode.datamatrix(value)
-        except ValueError:
-            return None
-        return self._matrix(rows)
-
     def _matrix(self, rows):
         # the SVG image of a 2D code with its size in modules, as the size
         # of the code in the tag is its number of modules by their size
         if not rows:
             return None
         return dict(svg=barcode.to_svg_matrix(rows), size=len(rows))
-
-    def _format_quantity(self, quantity):
-        quantity_int = int(quantity)
-        if quantity_int == quantity:
-            return quantity_int
-        return quantity

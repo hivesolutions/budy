@@ -84,6 +84,16 @@ class PickupAPITest(unittest.TestCase):
         data = self._get("/api/pickups?stage=to_prepare", headers)
         self.assertEqual([pickup["id"] for pickup in data["pickups"]], [second.id])
 
+        # the ones of an active stage oldest first too (as in the board), with
+        # the date since when each one waits in it
+        data = self._get("/api/pickups?stage=to_dispatch&limit=1", headers)
+        self.assertEqual(data["total"], 2)
+        self.assertEqual([pickup["id"] for pickup in data["pickups"]], [first.id])
+        self.assertEqual(
+            data["pickups"][0]["since"],
+            budy.Pickup.get(id=first.id).events[-1]["timestamp"],
+        )
+
         data = self._get("/api/pickups?stage=all&order=%d" % third.order.id, headers)
         self.assertEqual([pickup["id"] for pickup in data["pickups"]], [third.id])
 
@@ -110,6 +120,12 @@ class PickupAPITest(unittest.TestCase):
 
         response = self.app.get("/api/pickups", query="stage=unknown", headers=headers)
         self.assertEqual(response.code, 400)
+
+        # the pages are bounded, as every pickup of a page is loaded
+        self._get("/api/pickups?limit=100", headers)
+        for query in ("limit=0", "limit=101", "limit=-1", "skip=-1"):
+            response = self.app.get("/api/pickups", query=query, headers=headers)
+            self.assertEqual(response.code, 400)
 
     def test_list_shop(self):
         norte, sul, este = self._create_stores()
@@ -159,6 +175,35 @@ class PickupAPITest(unittest.TestCase):
         self.assertEqual([pickup["id"] for pickup in data["pickups"]], [late.id])
         self.assertEqual(data["pickups"][0]["overdue"], True)
 
+    def test_list_views(self):
+        norte, sul, este = self._create_stores()
+        first = self._create_at(norte, sul)
+        second = self._create_at(sul, este, email="other@email.com")
+
+        # an account restricted by the view of its role (eg: to the pickups
+        # of a store) lists, counts and searches only the ones in its view,
+        # whatever shop it asks for
+        headers = self._login(username="role-norte", view=dict(store=norte.id))
+        for query in ("", "?stage=all", "?store=%d" % sul.id):
+            data = self._get("/api/pickups" + query, headers)
+            self.assertEqual(data["total"], 1)
+            self.assertEqual([pickup["id"] for pickup in data["pickups"]], [first.id])
+
+        for query in ("other@email.com", second.order.reference):
+            data = self._get("/api/pickups?query=%s" % query, headers)
+            self.assertEqual(data, dict(total=0, pickups=[]))
+
+        data = self._get("/api/pickups/count", headers)
+        self.assertEqual((data["to_dispatch"], data["all"]), (1, 1))
+        data = self._get("/api/pickups/count?store=%d" % sul.id, headers)
+        self.assertEqual((data["to_dispatch"], data["all"]), (1, 1))
+
+    def test_list_unauthenticated(self):
+        response = self.app.get("/api/pickups")
+        self.assertEqual(response.code, 403)
+        response = self.app.post("/api/pickups/scan", data=b"{}")
+        self.assertEqual(response.code, 403)
+
     def test_count(self):
         norte, sul, este = self._create_stores()
         self._create_at(norte, sul)
@@ -204,9 +249,22 @@ class PickupAPITest(unittest.TestCase):
         pickup = self._create_at(norte, sul)
         pickup.dispatch_s()
 
-        # the scan of the tag of a parcel in transit receives it
+        # the scan of the tag of a parcel in transit only opens it for the
+        # back office, unless it's viewing as its pickup store (as the parcel
+        # may be scanned anywhere, eg: at the store that sends it)
         headers = self._login()
-        data = self._post("/api/pickups/scan", dict(barcode="TRF00001"), headers)
+        for object in (
+            dict(barcode="TRF00001"),
+            dict(barcode="TRF00001", store=None),
+            dict(barcode="TRF00001", store=sul.id),
+        ):
+            data = self._post("/api/pickups/scan", object, headers)
+            self.assertEqual(data["action"], "opened")
+            self.assertEqual(budy.Pickup.get(id=pickup.id).status, "in_transit")
+
+        data = self._post(
+            "/api/pickups/scan", dict(barcode="TRF00001", store=norte.id), headers
+        )
 
         self.assertEqual(data["action"], "received")
         self.assertEqual(data["pickup"]["status"], "at_store")
@@ -239,9 +297,11 @@ class PickupAPITest(unittest.TestCase):
         pickup.dispatch_s()
 
         # the shop that sends the parcel only opens it, as the parcel is
-        # received by the scan of its pickup store
+        # received by the scan of its pickup store, whatever store it asks for
         headers = self._login(username="shop-sul", store=sul)
-        data = self._post("/api/pickups/scan", dict(barcode="TRF00001"), headers)
+        data = self._post(
+            "/api/pickups/scan", dict(barcode="TRF00001", store=norte.id), headers
+        )
 
         self.assertEqual(data["action"], "opened")
         self.assertEqual(budy.Pickup.get(id=pickup.id).status, "in_transit")
@@ -255,6 +315,13 @@ class PickupAPITest(unittest.TestCase):
         )
         self.assertEqual(response.code, 403)
         self.assertEqual(budy.Pickup.get(id=pickup.id).status, "in_transit")
+
+        # while the shop that hosts the pickup receives its parcel
+        headers = self._login(username="shop-norte", store=norte)
+        data = self._post("/api/pickups/scan", dict(barcode="TRF00001"), headers)
+
+        self.assertEqual(data["action"], "received")
+        self.assertEqual(budy.Pickup.get(id=pickup.id).status, "at_store")
 
     def test_print_tags(self):
         norte, sul, este = self._create_stores()
@@ -311,6 +378,40 @@ class PickupAPITest(unittest.TestCase):
         self.assertEqual(response.code, 403)
         self.assertEqual(jobs, ["node-1"])
 
+    def test_print_tags_logo(self):
+        norte, sul, este = self._create_stores()
+        sul.meta = dict(sul.meta, print_node="node-1")
+        sul.save()
+        pickups = [self._create_at(norte, sul) for _index in range(3)]
+        jobs, urls = [], []
+        self.app.colony_print_api = appier.MockObject(
+            print_default_node=lambda node, **kwargs: jobs.append(node) or dict(id="1")
+        )
+
+        # the logo of the tags is retrieved once for all the ones printed at
+        # once, a logo that fails to be retrieved not being tried again
+        def get(url, *args, **kwargs):
+            urls.append(url)
+            raise appier.OperationalError(message="Not Found")
+
+        headers = self._login()
+        _get = appier.get
+        appier.get = get
+        try:
+            appier.conf_s("STORE_LOGO", "https://example.com/logo.png")
+            data = self._post(
+                "/api/pickups/print",
+                dict(ids=[pickup.id for pickup in pickups]),
+                headers,
+            )
+        finally:
+            appier.get = _get
+            appier.conf_r("STORE_LOGO")
+
+        self.assertEqual([result["printed"] for result in data["results"]], [True] * 3)
+        self.assertEqual(len(jobs), 3)
+        self.assertEqual(urls, ["https://example.com/logo.png"])
+
     def test_tags(self):
         norte, sul, este = self._create_stores()
         first = self._create_at(norte, sul)
@@ -345,6 +446,25 @@ class PickupAPITest(unittest.TestCase):
             "/api/pickups/tags", query="ids=%d" % first.id, headers=headers
         )
         self.assertEqual(response.code, 403)
+
+    def test_tags_views(self):
+        norte, sul, este = self._create_stores()
+        pickup = self._create_at(sul, este)
+
+        # an account restricted by the view of its role neither sees nor
+        # prints the tags of the pickups that are not in its view
+        headers = self._login(username="role-norte", view=dict(store=norte.id))
+        for path in ("/api/pickups/tags", "/api/pickups/tags.pdf"):
+            response = self.app.get(path, query="ids=%d" % pickup.id, headers=headers)
+            self.assertEqual(response.code, 404)
+            self.assertNotIn(pickup.order.reference.encode("utf-8"), response.data)
+
+        response = self.app.post(
+            "/api/pickups/print",
+            data=json.dumps(dict(ids=[pickup.id])).encode("utf-8"),
+            headers=headers,
+        )
+        self.assertEqual(response.code, 404)
 
     def test_tags_pdf(self):
         norte, sul, este = self._create_stores()
@@ -427,16 +547,17 @@ class PickupAPITest(unittest.TestCase):
         self.assertEqual(data["notifications"], ["pickup.ready", "pickup.last_call"])
 
         # a wrong code never hands over the pickup
+        code = budy.Pickup.get(id=pickup.id, rules=False).code
+        wrong = "%06d" % ((int(code) + 1) % 1000000)
         response = self.app.post(
             path + "confirm",
-            data=json.dumps(dict(code="000000")).encode("utf-8"),
+            data=json.dumps(dict(code=wrong)).encode("utf-8"),
             headers=headers,
         )
         self.assertEqual(response.code, 500)
         self.assertIn(b"Invalid pickup code", response.data)
         self.assertEqual(budy.Pickup.get(id=pickup.id).status, "ready")
 
-        code = budy.Pickup.get(id=pickup.id, rules=False).code
         data = self._post(path + "confirm", dict(code=code), headers)
         self.assertEqual(data["status"], "collected")
 
@@ -467,10 +588,23 @@ class PickupAPITest(unittest.TestCase):
         )
         self.assertEqual(response.code, 403)
 
-    def test_list_unauthenticated(self):
-        response = self.app.get("/api/pickups")
-        self.assertEqual(response.code, 403)
-        response = self.app.post("/api/pickups/scan", data=b"{}")
+    def test_act_views(self):
+        norte, sul, este = self._create_stores()
+        pickup = self._create_at(sul, este)
+
+        # an account restricted by the view of its role neither sees nor acts
+        # on the pickups that are not in its view, nor reaches any of them
+        # through the models of the admin (as its role has no such token)
+        headers = self._login(username="role-norte", view=dict(store=norte.id))
+        response = self.app.get("/api/pickups/%d" % pickup.id, headers=headers)
+        self.assertEqual(response.code, 404)
+        response = self.app.post(
+            "/api/pickups/%d/cancel" % pickup.id, data=b"{}", headers=headers
+        )
+        self.assertEqual(response.code, 404)
+        self.assertEqual(budy.Pickup.get(id=pickup.id).status, "to_dispatch")
+
+        response = self.app.get("/api/admin/models/pickups", headers=headers)
         self.assertEqual(response.code, 403)
 
     def test_tag(self):
@@ -505,6 +639,20 @@ class PickupAPITest(unittest.TestCase):
         self.assertIn(self._svg("0202ARG0003"), data)
         self.assertIn("CONTENTS %s 2 ITEMS %s 3 UNITS<" % (dot, dot), data)
         self.assertIn("2" + appier.legacy.unichr(0xD7) + " watch", data)
+
+        # the texts start after their code, further for the larger ones (eg:
+        # of 18 modules), so that they never cover it
+        self.assertIn('class="tag-text tag-reference" style="left: 17.20mm;"', data)
+        self.assertEqual(data.count('tag-item-name" style="left: 6.90mm;"'), 2)
+
+        product = pickup.order.lines[0].product
+        product.sku = "ABCDEFGHIJKLMNOP"
+        product.save()
+        response = self.app.get("/api/pickups/%d/tag" % pickup.id, headers=headers)
+        data = response.data.decode("utf-8")
+        self.assertIn(self._svg("ABCDEFGHIJKLMNOP"), data)
+        self.assertEqual(data.count('tag-item-name" style="left: 7.35mm;"'), 1)
+        self.assertEqual(data.count('tag-item-value" style="left: 7.35mm;"'), 1)
 
     def test_tag_carried(self):
         appier.conf_s("PICKUP_TRANSFER", False)
@@ -795,7 +943,7 @@ class PickupAPITest(unittest.TestCase):
         response = self.app.get("/api/pickups/%d/tag.pdf" % pickup.id, headers=headers)
         self.assertNotEqual(response.code, 303)
 
-    def _login(self, username="admin", store=None):
+    def _login(self, username="admin", store=None, view=None):
         account = appier_extras.admin.Account(
             username=username,
             email="%s@admin.com" % username,
@@ -803,6 +951,11 @@ class PickupAPITest(unittest.TestCase):
             type=appier_extras.admin.Account.ADMIN_TYPE,
             enabled=True,
         )
+        if view:
+            role = appier_extras.admin.Role(name=username, tokens=["admin"], view_=view)
+            role.save()
+            account.type = appier_extras.admin.Account.USER_TYPE
+            account.roles = [role]
         if store:
             account.meta = dict(store=store.id)
         account.save(validate=False)

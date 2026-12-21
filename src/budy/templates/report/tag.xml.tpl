@@ -56,14 +56,15 @@
             <image text_align="left" source="{{ order_barcode.source }}" />
         </block>
     {% endif %}
-    {% set text_width = 5533 - slip_barcode.width * 10 - 113 - 975 if slip_barcode else 4558 %}
-    <block x="975" y="3810" width="{{ text_width }}" height="380">
+    {% set text_x = [975, order_barcode.width * 10 + 335]|max if order_barcode else 975 %}
+    {% set text_width = (5533 - slip_barcode.width * 10 - 113 if slip_barcode else 5533) - text_x %}
+    <block x="{{ text_x }}" y="3810" width="{{ text_width }}" height="380">
         <text font="Liberation Mono" font_size="15" font_style="bold">{{ order.reference }}</text>
     </block>
-    <block x="975" y="4190" width="{{ text_width }}" height="286">
+    <block x="{{ text_x }}" y="4190" width="{{ text_width }}" height="286">
         <text font_size="11" font_style="bold">{{ (pickup.customer or "-")|upper }}</text>
     </block>
-    <block x="975" y="4479" width="{{ text_width }}" height="156">
+    <block x="{{ text_x }}" y="4479" width="{{ text_width }}" height="156">
         <text font="Liberation Mono" font_size="6">{% if pickup.transfer_code %}{{ ("Transfer %s · ATCUD %s"|locale(locale))|format(pickup.transfer_code, pickup.atcud or "-")|upper }}{% elif pickup.mode == "reserve" %}{{ "Held in store · no shipping"|locale(locale)|upper }}{% else %}{{ "Carried by the shop · no transfer"|locale(locale)|upper }}{% endif %}</text>
     </block>
     {% if slip_barcode %}
@@ -90,20 +91,21 @@
         <image text_align="left" source="{{ images.rule }}" />
     </block>
     <block x="227" y="5590" width="3402" height="182">
-        <text font_size="7" font_style="bold">{% if count > 1 %}{{ ("Contents · %s items · %s units"|locale(locale))|format(count, units|int)|upper }}{% else %}{{ "Contents · 1 item"|locale(locale)|upper }}{% endif %}</text>
+        <text font_size="7" font_style="bold">{% if count > 1 %}{{ ("Contents · %s items · %s units"|locale(locale))|format(count, units)|upper }}{% else %}{{ "Contents · 1 item"|locale(locale)|upper }}{% endif %}</text>
     </block>
     {% for item in items %}
         {% set item_x = 227 + loop.index0 % 2 * 2710 %}
         {% set item_y = 5805 + loop.index0 // 2 * 438 %}
+        {% set text_x = [391, item.barcode.width * 10 + 57]|max if item.barcode else 391 %}
         {% if item.barcode %}
             <block x="{{ item_x }}" y="{{ item_y }}" width="{{ item.barcode.width * 10 }}" height="{{ item.barcode.height * 10 }}">
                 <image text_align="left" source="{{ item.barcode.source }}" />
             </block>
         {% endif %}
-        <block x="{{ item_x + 391 }}" y="{{ item_y - 11 }}" width="2205" height="170">
-            <text font_size="7" font_style="bold">{{ item.quantity|int }}× {{ item.description }}{% if item.size %} ({{ item.size }}){% endif %}</text>
+        <block x="{{ item_x + text_x }}" y="{{ item_y - 11 }}" width="{{ 2596 - text_x }}" height="170">
+            <text font_size="7" font_style="bold">{{ item.quantity }}× {{ item.description }}{% if item.size %} ({{ item.size }}){% endif %}</text>
         </block>
-        <block x="{{ item_x + 391 }}" y="{{ item_y + 159 }}" width="2205" height="156">
+        <block x="{{ item_x + text_x }}" y="{{ item_y + 159 }}" width="{{ 2596 - text_x }}" height="156">
             <text font="Liberation Mono" font_size="6">{{ item.code or "-" }}</text>
         </block>
     {% endfor %}

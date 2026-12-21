@@ -211,7 +211,6 @@ body {
     font-family: "Liberation Mono", monospace;
     font-size: 12.5pt;
     font-weight: 700;
-    left: 17.2mm;
     right: 4mm;
     top: 67.57mm;
 }
@@ -219,7 +218,6 @@ body {
 .tag-customer {
     font-size: 9.17pt;
     font-weight: 700;
-    left: 17.2mm;
     right: 4mm;
     top: 73.9mm;
 }
@@ -227,7 +225,6 @@ body {
 .tag-travel {
     font-family: "Liberation Mono", monospace;
     font-size: 5pt;
-    left: 17.2mm;
     right: 4mm;
     top: 79.15mm;
 }
@@ -318,17 +315,15 @@ body {
 
 .tag-item-name {
     font-weight: 700;
-    left: 6.9mm;
+    right: 0mm;
     top: -0.2mm;
-    width: 38.9mm;
 }
 
 .tag-item-value {
     font-family: "Liberation Mono", monospace;
     font-size: 5pt;
-    left: 6.9mm;
+    right: 0mm;
     top: 2.95mm;
-    width: 38.9mm;
 }
 
 .tag-more {

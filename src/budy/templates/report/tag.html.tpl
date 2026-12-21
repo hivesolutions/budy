@@ -33,9 +33,10 @@
                     {% set size = "%.2fmm"|format(tag.order_barcode.size * 0.7056) %}
                     <div class="tag-order-code" style="height: {{ size }}; width: {{ size }};">{{ tag.order_barcode.svg|safe }}</div>
                 {% endif %}
-                <div class="tag-text tag-reference">{{ order.reference }}</div>
-                <div class="tag-text tag-customer">{{ (pickup.customer or "-")|upper }}</div>
-                <div class="tag-text tag-travel">{% if pickup.transfer_code %}{{ ("Transfer %s · ATCUD %s"|locale(locale))|format(pickup.transfer_code, pickup.atcud or "-")|upper }}{% elif pickup.mode == "reserve" %}{{ "Held in store · no shipping"|locale(locale)|upper }}{% else %}{{ "Carried by the shop · no transfer"|locale(locale)|upper }}{% endif %}</div>
+                {% set left = "%.2fmm"|format([17.2, tag.order_barcode.size * 0.7056 + 5.9]|max if tag.order_barcode else 17.2) %}
+                <div class="tag-text tag-reference" style="left: {{ left }};">{{ order.reference }}</div>
+                <div class="tag-text tag-customer" style="left: {{ left }};">{{ (pickup.customer or "-")|upper }}</div>
+                <div class="tag-text tag-travel" style="left: {{ left }};">{% if pickup.transfer_code %}{{ ("Transfer %s · ATCUD %s"|locale(locale))|format(pickup.transfer_code, pickup.atcud or "-")|upper }}{% elif pickup.mode == "reserve" %}{{ "Held in store · no shipping"|locale(locale)|upper }}{% else %}{{ "Carried by the shop · no transfer"|locale(locale)|upper }}{% endif %}</div>
                 {% if tag.slip_barcode %}
                     {% set size = "%.2fmm"|format(tag.slip_barcode.size * 0.3528) %}
                     <div class="tag-slip-code" style="height: {{ size }}; width: {{ size }};">{{ tag.slip_barcode.svg|safe }}</div>
@@ -59,8 +60,9 @@
                                 {% set size = "%.2fmm"|format(item.barcode.size * 0.3528) %}
                                 <div class="tag-item-code" style="height: {{ size }}; width: {{ size }};">{{ item.barcode.svg|safe }}</div>
                             {% endif %}
-                            <div class="tag-text tag-item-name">{{ item.quantity }}× {{ item.description }}{% if item.size %} ({{ item.size }}){% endif %}</div>
-                            <div class="tag-text tag-item-value">{{ item.code|default("-", True) }}</div>
+                            {% set left = "%.2fmm"|format([6.9, item.barcode.size * 0.3528 + 1]|max if item.barcode else 6.9) %}
+                            <div class="tag-text tag-item-name" style="left: {{ left }};">{{ item.quantity }}× {{ item.description }}{% if item.size %} ({{ item.size }}){% endif %}</div>
+                            <div class="tag-text tag-item-value" style="left: {{ left }};">{{ item.code|default("-", True) }}</div>
                         </li>
                     {% endfor %}
                     {% if tag.more %}

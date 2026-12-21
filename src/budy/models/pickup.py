@@ -74,6 +74,15 @@ TAG_ITEMS = 12
 columns of six), the last one giving way to the count of the items
 left out when there are more """
 
+TAG_MODULES = dict(order=26, item=20)
+""" The largest number of modules of a side of the Data Matrix codes
+that fit in the tag of a pickup, the one of its order and the ones of
+its items, the larger ones (of longer codes) being left out """
+
+LOGO_TIMEOUT = 10
+""" The time (in seconds) waited for the logo of the tags, that are
+printed without it when it takes longer to be retrieved """
+
 TAG_IMAGES = (
     "arrow",
     "budy",
@@ -200,8 +209,8 @@ class Pickup(base.BudyBase):
         index="hashed",
         safe=True,
         observations="""The identifier of the Omni transfer (eg:
-        TRFLJNO00353), printed as a barcode in the tag of the pickup,
-        that is scanned when the parcel arrives at the pickup store""",
+        TRFLJNO00353), printed (as text) in the tag of the pickup, that
+        finds it when typed by hand at the pickup store""",
     )
 
     transport_slip = appier.field(
@@ -223,12 +232,13 @@ class Pickup(base.BudyBase):
     )
 
     transport_slip_qr = appier.field(
-        type=list,
+        type=dict,
         safe=True,
         description="Transport Slip QR",
-        observations="""The modules of the QR code of the transport slip
-        (its rows of ones and zeros), read once from the image that Omni
-        draws, as the tag of the pickup is printed and printed again""",
+        observations="""The QR code of the transport slip, read once from
+        the image that Omni draws, as the tag of the pickup is printed and
+        printed again, with the object ID of its slip (`id`) and the rows
+        of its modules, as ones and zeros (`rows`)""",
     )
 
     atcud = appier.field(
@@ -373,7 +383,8 @@ class Pickup(base.BudyBase):
         """
         Receives at the pickup store the pickup of the provided
         barcode, as scanned from its tag when the parcel arrives,
-        either the one of its Omni transfer or of its order.
+        either the code of its order or the QR code of its transport
+        slip, or as the identifier of its Omni transfer.
 
         An unknown barcode changes nothing, raising an error, and so
         does the barcode of a pickup that is not in the views of the
@@ -381,7 +392,8 @@ class Pickup(base.BudyBase):
 
         :type barcode: String
         :param barcode: The barcode scanned from the tag, either the
-        identifier of the Omni transfer or the reference of the order.
+        reference of the order or the QR code of the transport slip, or
+        the identifier of the Omni transfer.
         :rtype: Pickup
         :return: The pickup that was received.
         """
@@ -518,19 +530,13 @@ class Pickup(base.BudyBase):
         # the instance may be stale, the pickup having been changed while Omni
         # was being asked (eg: expired by the bot), so that such changes are
         # not overwritten by the (complete) save of the stale instance
-        values = dict(
+        self._set_fields(
             transfer_code=transfer.get("identifier", self.transfer_code),
             transport_slip=slip.get("identifier", None)
             or transfer.get("document_code", None),
             transport_slip_id=slip.get("object_id", None),
             atcud=slip.get("atcud", None),
         )
-
-        # forgets the QR code of a former transport slip (eg: one voided
-        # and issued again), as it's the one of the current slip that's read
-        if not values["transport_slip_id"] == self.transport_slip_id:
-            values["transport_slip_qr"] = None
-        self._set_fields(**values)
 
     @appier.operation(name="Receive")
     def receive_s(self):
@@ -655,13 +661,16 @@ class Pickup(base.BudyBase):
         self._close("canceled")
 
     @appier.operation(name="Print Tag")
-    def print_tag_s(self):
+    def print_tag_s(self, pictures=None):
         """
         Prints the tag of the pickup through Colony Print, in the label
         printer of the store that packs its parcel (the source store, or
         the pickup store itself for an in-store reservation), as set in
         the meta of the store (`print_node` and `print_printer`).
 
+        :type pictures: Dictionary
+        :param pictures: The pictures of the tag, in case they're already
+        loaded (eg: for several tags printed at once).
         :rtype: Dictionary
         :return: The print job, as created by Colony Print.
         """
@@ -671,7 +680,8 @@ class Pickup(base.BudyBase):
         appier.verify(
             _store.print_node, message="No printer set for store '%s'" % _store.name
         )
-        data_b64 = appier.legacy.str(base64.b64encode(self.tag_xmpl()))
+        data = self.tag_xmpl(pictures=pictures)
+        data_b64 = appier.legacy.str(base64.b64encode(data))
         name = "pickup %s" % self.order.reference
         api = self.owner.get_colony_print_api()
         if _store.print_printer:
@@ -686,8 +696,11 @@ class Pickup(base.BudyBase):
             job = api.print_default_node(
                 _store.print_node, data_b64=data_b64, name=name, format="xmpl"
             )
-        self.print_date = time.time()
-        self.save()
+
+        # stores only the date of the print (with a targeted update), as the
+        # pickup may have been changed while its tag was being printed (eg:
+        # handed over), so that such changes are not overwritten
+        self._set_fields(print_date=int(time.time()))
         return job
 
     def tag_items(self):
@@ -731,7 +744,9 @@ class Pickup(base.BudyBase):
 
         The modules are read from Omni once and then kept in the pickup,
         so that the tag is printed (and printed again, or with the tags
-        of other pickups) with no request to Omni.
+        of other pickups) with no request to Omni, along with the ID of
+        their slip, as the ones of a former slip (eg: voided and issued
+        again) are not the ones of the current one.
 
         :rtype: list
         :return: The rows of the modules of the QR code, or none in case
@@ -741,13 +756,15 @@ class Pickup(base.BudyBase):
 
         from .. import barcode
 
-        if not self.transport_slip_id:
+        slip_id = self.transport_slip_id
+        if not slip_id:
             return None
-        if self.transport_slip_qr:
-            return self.transport_slip_qr
+        qr_code = self.transport_slip_qr or dict()
+        if qr_code.get("id", None) == slip_id:
+            return qr_code["rows"]
         api = self.owner.get_omni_api()
         try:
-            data = api.qr_code_document(self.transport_slip_id)
+            data = api.qr_code_document(slip_id)
             rows = barcode.from_png_matrix(data)
         except Exception as exception:
             self.logger.warning(
@@ -755,45 +772,19 @@ class Pickup(base.BudyBase):
                 % (self.id, exception)
             )
             return None
-        self._set_fields(transport_slip_qr=rows)
+        self._set_fields(transport_slip_qr=dict(id=slip_id, rows=rows))
         return rows
 
     def tag_data(self):
         """
         The values of the tag of the pickup, shared by its XMPL document
         (printed by Colony Print) and its HTML page (printed as a PDF):
-        its stores, its items (as many as its grid lists), the QR code
-        of its transport slip, the logo and the language of the tag.
+        its stores, its items (as many as its grid lists), the modules
+        of its codes (the ones of its order, items and transport slip),
+        the logo and the language of the tag.
 
         :rtype: Dictionary
         :return: The values of the tag of the pickup.
-        """
-
-        items = self.tag_items()
-        shown = items if len(items) <= TAG_ITEMS else items[: TAG_ITEMS - 1]
-        logo = appier.conf("PICKUP_TAG_LOGO", None) or appier.conf("STORE_LOGO", None)
-        return dict(
-            store=self._tag_store(self.store),
-            source=None if self.mode == "reserve" else self._tag_store(self.source),
-            items=shown,
-            count=len(items),
-            more=len(items) - len(shown),
-            units=sum(item["quantity"] for item in items),
-            slip=self.tag_slip(),
-            logo=logo,
-            locale=appier.conf("PICKUP_TAG_LOCALE", "en_us"),
-        )
-
-    def tag_xmpl(self):
-        """
-        Builds the tag of the pickup as an XMPL document, the format
-        that Colony Print nodes print on any printer (converted into
-        Binie), a 101.6 x 152.4 mm (4 x 6 in) label with its codes and
-        pictures as (black and white) images, declaring its fonts for
-        the nodes to install them on demand.
-
-        :rtype: String
-        :return: The XMPL document of the tag, encoded in UTF-8.
         """
 
         # retrieves the transport slip of the transfer in case it was not
@@ -802,16 +793,65 @@ class Pickup(base.BudyBase):
         if self.transfer_id and not (self.atcud and self.transport_slip_id):
             self._sync_transfer()
 
+        items = self.tag_items()
+        units = sum(item["quantity"] for item in items)
+        shown = items if len(items) <= TAG_ITEMS else items[: TAG_ITEMS - 1]
+        for item in shown:
+            item["quantity"] = self._format_quantity(item["quantity"])
+            item["rows"] = self._tag_rows(item["code"], TAG_MODULES["item"])
+        return dict(
+            store=self._tag_store(self.store),
+            source=None if self.mode == "reserve" else self._tag_store(self.source),
+            rows=self._tag_rows(self.order.reference, TAG_MODULES["order"]),
+            items=shown,
+            count=len(items),
+            more=len(items) - len(shown),
+            units=self._format_quantity(units),
+            slip=self.tag_slip(),
+            logo=self._logo_url(),
+            locale=appier.conf("PICKUP_TAG_LOCALE", "en_us"),
+        )
+
+    @classmethod
+    def tag_pictures(cls):
+        """
+        The pictures of the XMPL document of a tag, the logo and the
+        static images, the same ones for every tag, so that they're
+        loaded once for the tags printed at once.
+
+        :rtype: Dictionary
+        :return: The logo (none in case there's none) and the static
+        images by their name, all of them as PNG images (base64 encoded).
+        """
+
+        return dict(logo=cls._tag_logo(cls._logo_url()), images=cls._tag_images())
+
+    def tag_xmpl(self, pictures=None):
+        """
+        Builds the tag of the pickup as an XMPL document, the format
+        that Colony Print nodes print on any printer (converted into
+        Binie), a 101.6 x 152.4 mm (4 x 6 in) label with its codes and
+        pictures as (black and white) images, declaring its fonts for
+        the nodes to install them on demand.
+
+        :type pictures: Dictionary
+        :param pictures: The pictures of the tag, loaded in case they're
+        not provided.
+        :rtype: String
+        :return: The XMPL document of the tag, encoded in UTF-8.
+        """
+
+        pictures = pictures or self.tag_pictures()
         data = self.tag_data()
         for item in data["items"]:
-            item["barcode"] = self._barcode_png(item["code"])
+            item["barcode"] = self._matrix_png(item["rows"])
         data.update(
             pickup=self,
             order=self.order,
-            order_barcode=self._barcode_png(self.order.reference, scale=4),
-            slip_barcode=self._matrix_png(data["slip"]) if data["slip"] else None,
-            logo_image=self._tag_logo(data["logo"]),
-            images=self._tag_images(),
+            order_barcode=self._matrix_png(data["rows"], scale=4),
+            slip_barcode=self._matrix_png(data["slip"]),
+            logo_image=pictures["logo"],
+            images=pictures["images"],
         )
         contents = self.owner.template("report/tag.xml.tpl", **data)
         return appier.legacy.bytes(contents, encoding="utf-8", force=True)
@@ -887,6 +927,19 @@ class Pickup(base.BudyBase):
         return None
 
     @property
+    def since(self):
+        """
+        The date since when the pickup is in its status, the one of its
+        last change of status, from which the time it waits is measured.
+
+        :rtype: float
+        :return: The date of the last change of the status of the pickup,
+        the one of its creation in case it has none.
+        """
+
+        return self.events[-1]["timestamp"] if self.events else self.created
+
+    @property
     def packer(self):
         """
         The store that packs the parcel of the pickup, the one that
@@ -936,7 +989,10 @@ class Pickup(base.BudyBase):
         values = (address.first_name, address.last_name)
         return " ".join(value for value in values if value) or None
 
-    def _barcode_png(self, value, scale=2):
+    def _tag_rows(self, value, size):
+        # the modules of the Data Matrix code of a value, none in case it
+        # can't be encoded or its code is larger than its place in the tag,
+        # that then shows the value as text only
         from .. import barcode
 
         if not value:
@@ -945,13 +1001,15 @@ class Pickup(base.BudyBase):
             rows = barcode.datamatrix(value)
         except ValueError:
             return None
-        return self._matrix_png(rows, scale=scale)
+        return rows if len(rows) <= size else None
 
     def _matrix_png(self, rows, scale=2):
         # the PNG image of a 2D code (base64 encoded, as inlined in the XMPL
         # document) with its size in pixels, as the size of its block
         from .. import barcode
 
+        if not rows:
+            return None
         data = barcode.to_png_matrix(rows, scale=scale)
         return dict(
             source=appier.legacy.str(base64.b64encode(data)),
@@ -970,7 +1028,18 @@ class Pickup(base.BudyBase):
         code = store.code or store.number or name[:3].upper()
         return dict(code=code, number=number, name=name)
 
-    def _tag_logo(self, url, height=24):
+    def _format_quantity(self, quantity):
+        quantity_int = int(quantity)
+        if quantity_int == quantity:
+            return quantity_int
+        return quantity
+
+    @classmethod
+    def _logo_url(cls):
+        return appier.conf("PICKUP_TAG_LOGO", None) or appier.conf("STORE_LOGO", None)
+
+    @classmethod
+    def _tag_logo(cls, url, height=24):
         # the logo of the tag (eg: the one of the brand) as a black and white
         # image (base64 encoded) of the height of the tag's logo (4.2 mm),
         # the tag being printed without it in case it fails to be retrieved
@@ -979,14 +1048,14 @@ class Pickup(base.BudyBase):
         if not url:
             return None
         try:
-            data = appier.get(url)
+            data = appier.get(url, timeout=LOGO_TIMEOUT)
             image = Image.open(appier.legacy.BytesIO(data)).convert("RGBA")
             background = Image.new("RGBA", image.size, (255, 255, 255, 255))
             image = Image.alpha_composite(background, image).convert("L")
             width = max(int(image.size[0] * height / float(image.size[1])), 1)
             image = image.resize((width, height), Image.LANCZOS)
         except Exception as exception:
-            self.logger.warning(
+            appier.get_app().logger.warning(
                 "Problem retrieving logo of tags '%s' - %s ..." % (url, exception)
             )
             return None
@@ -1005,11 +1074,13 @@ class Pickup(base.BudyBase):
             height=height,
         )
 
-    def _tag_images(self):
+    @classmethod
+    def _tag_images(cls):
         # the static images of the tag, as their (base64 encoded) PNG images
+        base_path = os.path.join(appier.get_app().static_path, "images", "tag")
         images = dict()
         for name in TAG_IMAGES:
-            path = os.path.join(self.owner.static_path, "images", "tag", name + ".png")
+            path = os.path.join(base_path, name + ".png")
             file = open(path, "rb")
             try:
                 data = file.read()

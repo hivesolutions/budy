@@ -311,9 +311,10 @@ class PickupTest(unittest.TestCase):
         pickup = self._create_dispatched()
         budy.Pickup.get(id=pickup.id).sync_transfer_s()
 
-        # a pickup is found by the barcode of its transfer or of its order
-        # (as printed in its tag), and by the QR code of its transport slip
-        # (with its ATCUD), as printed in the slip according to AT rules
+        # a pickup is found by the reference of its order (the code printed
+        # in its tag), by the identifier of its transfer and by the QR code of
+        # its transport slip (with its ATCUD), as printed in the tag and in
+        # the slip according to AT rules
         qr_code = (
             "A:123456789*B:999999990*C:PT*D:GT*E:N*F:20261215*G:GT TRS/00001"
             "*H:ABCD1234-00001*I1:0*N:0.00*O:0.00*Q:abcd*R:0000"
@@ -863,6 +864,21 @@ class PickupTest(unittest.TestCase):
         self.assertEqual(pickup.print_tag_s(), dict(id="job-2"))
         self.assertEqual(jobs[1][:3], ("printer", "node-1", "Zebra ZD421"))
 
+        # a change made to the pickup while its tag is being printed (eg: its
+        # reception at the store) is kept, only the date being stored
+        def print_received(node, printer=None, **kwargs):
+            budy.Pickup.get(id=pickup.id).receive_s()
+            return dict(id="job-3")
+
+        self.app.colony_print_api["print_printer_node"] = print_received
+        pickup.print_date = 1
+        pickup.save()
+        pickup.print_tag_s()
+        printed = budy.Pickup.get(id=pickup.id)
+        self.assertEqual(printed.status, "at_store")
+        self.assertEqual(printed.events[-1]["status"], "at_store")
+        self.assertEqual(printed.print_date > 1, True)
+
         # a pickup with no source (to be assigned) can't print its tag
         product = self._create_product(None, None)
         order = self._create_order(budy.Store.get(id=pickup.store.id), [(product, 1.0)])
@@ -909,7 +925,7 @@ class PickupTest(unittest.TestCase):
 
         self.app.omni_api["qr_code_document"] = lambda object_id: b"invalid"
         self.assertEqual(pickup.tag_slip(), None)
-        self.assertEqual(budy.Pickup.get(id=pickup.id).transport_slip_qr, None)
+        self.assertEqual(budy.Pickup.get(id=pickup.id).transport_slip_qr or None, None)
 
         # the QR code of the transport slip is read from its image, as Omni
         # draws it, so that the tag draws it again at its own size, and then
@@ -922,7 +938,10 @@ class PickupTest(unittest.TestCase):
         self.assertEqual(pickup.transport_slip_id, 901)
         self.assertEqual(pickup.tag_slip(), barcode.datamatrix("SLIP-901"))
         pickup = budy.Pickup.get(id=pickup.id)
-        self.assertEqual(pickup.transport_slip_qr, barcode.datamatrix("SLIP-901"))
+        self.assertEqual(
+            pickup.transport_slip_qr,
+            dict(id=901, rows=barcode.datamatrix("SLIP-901")),
+        )
         self.assertEqual(pickup.tag_slip(), barcode.datamatrix("SLIP-901"))
         self.assertEqual(calls, [901])
 
@@ -940,11 +959,20 @@ class PickupTest(unittest.TestCase):
                 object_id=902, identifier="TRS00002", atcud="ABCD1234-00002"
             ),
         )
+        stale = budy.Pickup.get(id=pickup.id)
         pickup.sync_transfer_s()
         pickup = budy.Pickup.get(id=pickup.id)
-        self.assertEqual(pickup.transport_slip_qr, None)
         self.assertEqual(pickup.tag_slip(), barcode.datamatrix("SLIP-902"))
         self.assertEqual(calls, [901, 902])
+
+        # the QR code of the former slip kept by a stale pickup (its tag being
+        # printed meanwhile) is never taken as the one of the current slip
+        stale.transport_slip_qr = None
+        self.assertEqual(stale.tag_slip(), barcode.datamatrix("SLIP-901"))
+        pickup = budy.Pickup.get(id=pickup.id)
+        self.assertEqual(pickup.transport_slip_id, 902)
+        self.assertEqual(pickup.tag_slip(), barcode.datamatrix("SLIP-902"))
+        self.assertEqual(calls, [901, 902, 901, 902])
 
         # a pickup with no transport slip (eg: carried with no transfer, or
         # reserved in its store) has no QR code to print
@@ -965,8 +993,12 @@ class PickupTest(unittest.TestCase):
         # tag, with no logo and in English (the defaults)
         self.assertEqual(data["store"], dict(code="NOR", number=None, name="norte"))
         self.assertEqual(data["source"], dict(code="SUL", number=None, name="sul"))
-        self.assertEqual(data["items"], pickup.tag_items())
-        self.assertEqual((data["count"], data["more"], data["units"]), (1, 0, 1.0))
+        self.assertEqual(
+            data["items"],
+            [dict(description="product", size=None, quantity=1, code=None, rows=None)],
+        )
+        self.assertEqual((data["count"], data["more"], data["units"]), (1, 0, 1))
+        self.assertEqual(data["rows"], barcode.datamatrix(pickup.order.reference))
         self.assertEqual(data["slip"], barcode.datamatrix("SLIP-901"))
         self.assertEqual(data["logo"], None)
         self.assertEqual(data["locale"], "en_us")
@@ -1019,8 +1051,42 @@ class PickupTest(unittest.TestCase):
 
         self.assertEqual(data["source"], None)
         self.assertEqual(len(data["items"]), 11)
-        self.assertEqual((data["count"], data["more"], data["units"]), (13, 2, 14.0))
+        self.assertEqual((data["count"], data["more"], data["units"]), (13, 2, 14))
         self.assertEqual(data["slip"], None)
+
+        # the quantities that are not whole are kept, and the codes that can't
+        # be encoded or don't fit the tag are left out (shown as text only)
+        for product, sku in zip(
+            products[:3], ("A" * 22, "A" * 23, "A" + appier.legacy.unichr(0x100))
+        ):
+            product.sku = sku
+            product.save()
+        order = self._create_order(
+            norte, [(products[0], 1.5), (products[1], 1.0), (products[2], 1.0)]
+        )
+        data = budy.Pickup.create_s(order).tag_data()
+
+        self.assertEqual(
+            [float(item["quantity"]) for item in data["items"]], [1.5, 1, 1]
+        )
+        self.assertEqual(float(data["units"]), 3.5)
+        self.assertEqual(
+            [item["rows"] for item in data["items"]],
+            [barcode.datamatrix("A" * 22), None, None],
+        )
+
+    def test_tag_pictures(self):
+        if Image == None:
+            self.skipTest("Pillow is not available")
+
+        # the static images of the tags are loaded by their name, with no logo
+        # when there's none set
+        pictures = budy.Pickup.tag_pictures()
+
+        self.assertEqual(pictures["logo"], None)
+        self.assertEqual(len(pictures["images"]), 9)
+        for source in pictures["images"].values():
+            self.assertEqual(base64.b64decode(source)[:4], b"\x89PNG")
 
     def test_tag_xmpl(self):
         if Image == None:
@@ -1071,6 +1137,19 @@ class PickupTest(unittest.TestCase):
         ):
             data = barcode.to_png_matrix(rows, scale=scale)
             self.assertIn(appier.legacy.str(base64.b64encode(data)), sources)
+
+        # the quantities that are not whole are printed as they are, and the
+        # texts start after their code, further for the larger ones
+        self.assertIn('<block x="618" y="5794"', text)
+        product.sku = "ABCDEFGHIJKLMNOP"
+        product.save()
+        line = pickup.order.lines[0]
+        line.quantity = 2.5
+        line.save()
+        text = budy.Pickup.get(id=pickup.id).tag_xmpl().decode("utf-8")
+        self.assertIn("2.5%s Argola &amp; Prata" % times, text)
+        self.assertIn('<block x="227" y="5805" width="360" height="360">', text)
+        self.assertIn('<block x="644" y="5794" width="2179"', text)
 
     def test_tag_xmpl_reserve(self):
         if Image == None:
@@ -1282,6 +1361,18 @@ class PickupTest(unittest.TestCase):
         self.assertEqual(pickup.stage, "closed")
         pickup.status = "unknown"
         self.assertEqual(pickup.stage, None)
+
+    def test_since(self):
+        pickup = self._create_dispatched()
+
+        # a pickup is in its status since its last change of status, or since
+        # its creation when it has none
+        self.assertEqual(pickup.since, pickup.events[-1]["timestamp"])
+        pickup.receive_s()
+        self.assertEqual(pickup.since, pickup.events[-1]["timestamp"])
+        self.assertEqual(pickup.events[-1]["status"], "at_store")
+        pickup.events = []
+        self.assertEqual(pickup.since, pickup.created)
 
     def test_packer(self):
         pickup = self._create_dispatched()
