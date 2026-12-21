@@ -69,6 +69,15 @@ class BudyBase(appier_extras.admin.Base):
     def _pluralize(cls, value):
         return value + "s"
 
+    @classmethod
+    def _is_mongo(cls):
+        # verifies if the data source in use is MongoDB, the only engine for
+        # which the atomic operations (eg: the lock of the Omni imports of the
+        # orders and the targeted writes) are implemented, the other engines
+        # (eg: TinyDB) using basic implementations through the model API
+        adapter = appier.get_adapter()
+        return isinstance(adapter, appier.MongoAdapter)
+
     def pre_save(self):
         appier_extras.admin.Base.pre_save(self)
         self._update_slug()
@@ -151,3 +160,21 @@ class BudyBase(appier_extras.admin.Base):
                 tokens.append(token_p)
 
         return tokens
+
+    def _set_fields(self, **values):
+        # sets the provided values in the data source entry of the entity (and
+        # in the instance), with MongoDB through a targeted update, so that no
+        # other value of the entity changed in the meantime (eg: by an admin)
+        # is overwritten, and with any other engine (eg: TinyDB) through the
+        # save of a reloaded entity, that may overwrite a change made between
+        # its reload and its save
+        if self.__class__._is_mongo():
+            store = self._get_store()
+            store.update({"_id": self._id}, {"$set": values})
+        else:
+            entity = self.reload()
+            for name, value in appier.legacy.iteritems(values):
+                setattr(entity, name, value)
+            entity.save()
+        for name, value in appier.legacy.iteritems(values):
+            setattr(self, name, value)

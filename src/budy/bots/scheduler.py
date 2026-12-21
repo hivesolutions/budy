@@ -31,6 +31,7 @@ __license__ = "Apache License, Version 2.0"
 import appier
 
 from . import omni_bot
+from . import pickup_bot
 from . import tracking_bot
 
 LOOP_TIMEOUT = 30.0
@@ -51,11 +52,21 @@ class Scheduler(appier.Scheduler):
         appier.Scheduler.__init__(self, owner, timeout=LOOP_TIMEOUT, *args, **kwargs)
         self.omni_bot = omni_bot.OmniBot(owner=owner, **kwargs)
         self.tracking_bot = tracking_bot.TrackingBot(owner=owner, **kwargs)
+        self.pickup_bot = pickup_bot.PickupBot(owner=owner, **kwargs)
 
     def tick(self):
         appier.Scheduler.tick(self)
-        self.omni_bot.tick()
-        self.tracking_bot.tick()
+
+        # ticks every bot on its own, so that the failure of a bot (eg: the
+        # Omni bot with Omni unreachable) doesn't keep the following ones
+        # (eg: the reminders and expiry of the pickups) from running
+        for bot in (self.omni_bot, self.tracking_bot, self.pickup_bot):
+            try:
+                bot.tick()
+            except Exception as exception:
+                self.logger.warn(
+                    "Problem ticking %s - %s ..." % (bot.__class__.__name__, exception)
+                )
 
 
 class ImportScheduler(appier.Scheduler):
