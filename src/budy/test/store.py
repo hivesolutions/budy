@@ -85,3 +85,52 @@ class StoreTest(unittest.TestCase):
 
         store.meta = dict(print_node="node-1", print_printer="Zebra ZD421")
         self.assertEqual(store.print_printer, "Zebra ZD421")
+
+    def test_code(self):
+        store = budy.Store(name="09-NorteShopping", currency_code="EUR")
+        store.save()
+
+        self.assertEqual(store.code, None)
+
+        # the code of the store is set in its meta, an empty one being the
+        # same as none
+        store.meta = dict(code="NSH")
+        store.save()
+
+        self.assertEqual(budy.Store.get(id=store.id).code, "NSH")
+
+        store.meta = dict(code="")
+        self.assertEqual(store.code, None)
+
+    def test_number(self):
+        # the number is the start of the name, whatever separates it from
+        # the rest of the name (if anything)
+        for name, number in (
+            ("09-NorteShopping", "09"),
+            ("09 - NorteShopping", "09"),
+            ("12 Colombo", "12"),
+            ("7. Porto", "7"),
+            ("09", "09"),
+        ):
+            store = budy.Store(name=name, currency_code="EUR")
+            self.assertEqual(store.number, number)
+
+        for name in ("NorteShopping", "Porto 09", ""):
+            store = budy.Store(name=name, currency_code="EUR")
+            self.assertEqual(store.number, None)
+
+        store = budy.Store(currency_code="EUR")
+        self.assertEqual(store.number, None)
+
+    def test_short_name(self):
+        # the short name is the name without its number, the complete name
+        # when it has no number (or nothing else)
+        for name, short_name in (
+            ("09-NorteShopping", "NorteShopping"),
+            ("09 - Lugar da Joia NS", "Lugar da Joia NS"),
+            ("NorteShopping", "NorteShopping"),
+            ("Porto 09", "Porto 09"),
+            ("09", "09"),
+        ):
+            store = budy.Store(name=name, currency_code="EUR")
+            self.assertEqual(store.short_name, short_name)
