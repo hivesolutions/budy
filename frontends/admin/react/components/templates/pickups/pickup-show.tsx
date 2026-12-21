@@ -1,12 +1,4 @@
-import React, {
-    FC,
-    FormEvent,
-    ReactNode,
-    useCallback,
-    useEffect,
-    useRef,
-    useState
-} from "react";
+import React, { FC, FormEvent, ReactNode, useEffect, useState } from "react";
 import { useLocation, useParams } from "react-router-dom";
 import { arrowBackOutline, closeCircleOutline } from "ionicons/icons";
 
@@ -134,7 +126,7 @@ const SideSection: FC<{ title: string; children: ReactNode }> = ({
     </section>
 );
 
-export const PickupShow: FC = () => {
+const PickupPage: FC = () => {
     const api = useAPI();
     const { id } = useParams<{ id: string }>();
     const location = useLocation();
@@ -158,34 +150,18 @@ export const PickupShow: FC = () => {
     // the notice of the scan is shown until the pickup is changed by an
     // action, as it tells what the scan did (and not what came after it)
     const [scanned, setScanned] = useState(scan);
-    useEffect(() => setScanned(scan), [scan, location.key]);
-
-    // keeps the number of the last fetch of the pickup, so that the
-    // pickup of a fetch that is not the last one is ignored
-    const fetch = useRef(0);
-
-    const fetchPickup = useCallback(async () => {
-        if (!id) return;
-        const current = ++fetch.current;
-        setPickup(null);
-        setLoading(true);
-        setError(null);
-        setFailure(null);
-        setOutcome(null);
-        try {
-            const data = await api.getPickup(id);
-            if (fetch.current !== current) return;
-            setPickup(data);
-        } catch (err) {
-            if (fetch.current !== current) return;
-            setError(err instanceof Error ? err.message : "Pickup not found");
-        }
-        setLoading(false);
-    }, [api, id]);
 
     useEffect(() => {
-        fetchPickup();
-    }, [fetchPickup]);
+        if (!id) return;
+        api.getPickup(id)
+            .then(setPickup)
+            .catch((err) =>
+                setError(
+                    err instanceof Error ? err.message : "Pickup not found"
+                )
+            )
+            .finally(() => setLoading(false));
+    }, [api, id]);
 
     useEffect(() => {
         if (pickup?.status !== "to_source") return;
@@ -215,6 +191,14 @@ export const PickupShow: FC = () => {
         );
     }
 
+    // prints the tag of the pickup, then retrieved again as printed (with
+    // the date of its print), whatever the outcome of the print
+    const printTag = async () => {
+        setOutcome(await printPickups(api, [pickup.id]));
+        const data = await api.getPickup(pickup.id).catch(() => null);
+        if (data) setPickup(data);
+    };
+
     // runs an action of the pickup, keeping the pickup as it ends up
     // (or the reason it failed), a dispatch printing the tag of the
     // parcel right away, as it's packed with it
@@ -231,9 +215,7 @@ export const PickupShow: FC = () => {
             setPickup(data);
             setFailure(null);
             setCode("");
-            if (action === "dispatch") {
-                setOutcome(await printPickups(api, [pickup.id]));
-            }
+            if (action === "dispatch") await printTag();
         } catch (err) {
             setFailure(err instanceof Error ? err.message : "Request failed");
         }
@@ -241,9 +223,7 @@ export const PickupShow: FC = () => {
     };
     const print = async () => {
         setBusy("print");
-        setOutcome(await printPickups(api, [pickup.id]));
-        const data = await api.getPickup(pickup.id).catch(() => null);
-        if (data) setPickup(data);
+        await printTag();
         setBusy(null);
     };
     const onConfirm = (event: FormEvent) => {
@@ -694,4 +674,15 @@ export const PickupShow: FC = () => {
             )}
         </div>
     );
+};
+
+/**
+ * The page of a pickup, started over at every visit to it (e.g. by the
+ * scan of another pickup, or of the one that is open), so that nothing
+ * of the previous visit reaches the next one (e.g. an open confirmation,
+ * a code typed by hand or an action that is still running).
+ */
+export const PickupShow: FC = () => {
+    const location = useLocation();
+    return <PickupPage key={location.key} />;
 };

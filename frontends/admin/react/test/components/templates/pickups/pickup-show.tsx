@@ -55,6 +55,7 @@ const mockPickup = (values: Partial<PickupDetail>): PickupDetail =>
         store: { id: 1, name: "Norte" },
         source: { id: 2, name: "Sul" },
         created: NOW - 2 * 3600,
+        since: NOW - 2 * 3600,
         notifications: [],
         items: [
             {
@@ -296,7 +297,16 @@ describe("PickupShowTest", () => {
 
     test("test_dispatch", async () => {
         // the parcel is dispatched and its tag printed right away, as
-        // it's packed with it
+        // it's packed with it, the pickup being then shown as printed
+        const dispatched = mockPickup({
+            status: "in_transit",
+            stage: "in_transit",
+            dispatch_date: NOW
+        });
+        api.getPickup = vi
+            .fn()
+            .mockResolvedValueOnce(mockPickup({}))
+            .mockResolvedValue({ ...dispatched, print_date: NOW });
         const { container } = await renderShow();
         expect(screen.getByText("Dispatch from Sul")).toBeTruthy();
         await act(async () => {
@@ -312,6 +322,27 @@ describe("PickupShowTest", () => {
         expect(screen.getByText("Receive at Norte")).toBeTruthy();
         expect(section(container, "Omni transfer")).toBe(
             "Carried without an Omni transfer"
+        );
+        expect(section(container, "Label")).toBe(
+            "Printed 15 Dec, 14:00Print againPDF"
+        );
+
+        // a reload that fails keeps the pickup as dispatched, with the
+        // outcome of the print
+        cleanup();
+        api.getPickup = vi
+            .fn()
+            .mockResolvedValueOnce(mockPickup({}))
+            .mockRejectedValue(new Error("Offline"));
+        await renderShow();
+        await act(async () => {
+            fireEvent.click(
+                screen.getByRole("button", { name: "Dispatch and print" })
+            );
+        });
+        expect(screen.getByText("Receive at Norte")).toBeTruthy();
+        expect(screen.getByRole("status").textContent).toBe(
+            "1 tag sent to the label printer. "
         );
     });
 
@@ -692,5 +723,66 @@ describe("PickupShowTest", () => {
             reject(new Error("Not found"));
         });
         expect(screen.queryByText("Not found")).toBe(null);
+    });
+
+    test("test_visit", async () => {
+        // nothing of a pickup reaches the one opened after it, neither an
+        // open confirmation nor the action that is still running, whose
+        // parcel still has its tag printed
+        api.getPickup = vi
+            .fn()
+            .mockImplementation(async (id) =>
+                mockPickup({ id: parseInt(id, 10) })
+            );
+        let resolve: (value: unknown) => void = () => {};
+        api.actPickup = vi
+            .fn()
+            .mockReturnValueOnce(new Promise((r) => (resolve = r)));
+        await renderShow("/pickups/7");
+        await act(async () => {
+            fireEvent.click(
+                screen.getByRole("button", { name: "Dispatch and print" })
+            );
+        });
+        await act(async () => {
+            navigate("/pickups/8");
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Cancel pickup" }));
+        expect(screen.getByRole("dialog")).toBeTruthy();
+        await act(async () => {
+            resolve(mockPickup({ status: "in_transit", stage: "in_transit" }));
+        });
+        expect(api.printTags).toHaveBeenCalledWith([7]);
+        expect(screen.getByText("Dispatch from Sul")).toBeTruthy();
+        expect(screen.queryByRole("status")).toBe(null);
+        await act(async () => {
+            navigate(-1);
+        });
+        expect(pathname).toBe("/pickups/7");
+        expect(screen.getByText("Dispatch from Sul")).toBeTruthy();
+        expect(screen.queryByRole("dialog")).toBe(null);
+        expect(api.actPickup).toHaveBeenCalledTimes(1);
+    });
+
+    test("test_visit_same", async () => {
+        // the scan of the pickup that is open (e.g. its parcel received at
+        // the store) retrieves it again, as it ends up
+        api.getPickup = vi
+            .fn()
+            .mockResolvedValueOnce(
+                mockPickup({ status: "in_transit", stage: "in_transit" })
+            )
+            .mockResolvedValue(
+                mockPickup({ status: "at_store", stage: "to_prepare" })
+            );
+        await renderShow("/pickups/7");
+        expect(screen.getByText("Receive at Norte")).toBeTruthy();
+        await act(async () => {
+            navigate("/pickups/7", { state: { scan: "received" } });
+        });
+        expect(screen.getByText("Prepare the pickup")).toBeTruthy();
+        expect(screen.getByRole("status").textContent).toBe(
+            "Parcel received, scanned at the store"
+        );
     });
 });

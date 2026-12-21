@@ -7,13 +7,20 @@ import {
     render,
     screen
 } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import {
+    Link,
+    MemoryRouter,
+    Route,
+    Routes,
+    useLocation
+} from "react-router-dom";
 
 import { BudyAPI, Pickup, PickupCounts } from "../../../../api/budy";
 import { APIContext } from "../../../../contexts";
 import {
     BOARD_SIZE,
     PAGE_SIZE,
+    PickupScanner,
     PickupsList,
     PrintNotice,
     printPickups,
@@ -54,7 +61,8 @@ const mockPickup = (values: Partial<Pickup>): Pickup =>
         },
         store: { id: 1, name: "Norte" },
         source: { id: 2, name: "Sul" },
-        created: NOW - 2 * 3600,
+        created: NOW - 9 * 86400,
+        since: NOW - 2 * 3600,
         notifications: [],
         ...values
     }) as Pickup;
@@ -265,8 +273,9 @@ describe("PickupsListTest", () => {
 
     test("test_scanner", async () => {
         // the scan of a barcode opens its pickup, with what the scan did
-        // to it and the list (with its filters) to go back to
-        await renderList("/pickups?tab=in_transit");
+        // to it and the list (with its filters) to go back to, received
+        // by the store the office is viewing as
+        await renderList("/pickups?tab=in_transit&store=2");
         expect(screen.getByText("Scanner ready")).toBeTruthy();
         let time = NOW * 1000;
         for (const character of "TRF00001") {
@@ -287,10 +296,10 @@ describe("PickupsListTest", () => {
         await act(async () => {
             fireEvent.keyUp(document.body, { key: "Enter", keyCode: 13 });
         });
-        expect(api.scanPickup).toHaveBeenCalledWith("TRF00001");
+        expect(api.scanPickup).toHaveBeenCalledWith("TRF00001", 2);
         expect(pathname).toBe("/pickups/7");
         expect(state).toEqual({
-            list: "/pickups?tab=in_transit",
+            list: "/pickups?tab=in_transit&store=2",
             scan: "received"
         });
     });
@@ -316,7 +325,7 @@ describe("PickupsListTest", () => {
         await act(async () => {
             fireEvent.click(screen.getByRole("button", { name: "Open" }));
         });
-        expect(api.scanPickup).toHaveBeenCalledWith("X");
+        expect(api.scanPickup).toHaveBeenCalledWith("X", null);
         expect(screen.getByRole("alert").textContent).toBe(
             "No pickup found for barcode 'X'"
         );
@@ -332,6 +341,57 @@ describe("PickupsListTest", () => {
         });
         expect(pathname).toBe("/pickups/7");
         expect(state).toEqual({ list: "/pickups", scan: "opened" });
+    });
+
+    test("test_scanner_stale", async () => {
+        const scans: ((value: unknown) => void)[] = [];
+        const failures: ((reason: unknown) => void)[] = [];
+        api.scanPickup = vi.fn().mockImplementation(
+            () =>
+                new Promise((resolve, reject) => {
+                    scans.push(resolve);
+                    failures.push(reject);
+                })
+        );
+        render(
+            <APIContext.Provider value={api}>
+                <MemoryRouter initialEntries={["/pickups"]}>
+                    <Link to="/orders">Orders</Link>
+                    <Routes>
+                        <Route path="/pickups" element={<PickupScanner />} />
+                        <Route path="*" element={null} />
+                    </Routes>
+                    <Routes>
+                        <Route path="*" element={<MockLocation />} />
+                    </Routes>
+                </MemoryRouter>
+            </APIContext.Provider>
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Type a code" }));
+        const scan = (code: string) => {
+            const input = screen.getByRole("textbox", { name: "Barcode" });
+            fireEvent.change(input, { target: { value: code } });
+            fireEvent.click(screen.getByRole("button", { name: "Open" }));
+        };
+
+        // the scans that are not the last one open no pickup (nor fail),
+        // as their answers may come after the one of the last scan
+        scan("FIRST");
+        scan("SECOND");
+        scan("THIRD");
+        await act(async () => {
+            scans[0]({ action: "opened", pickup: mockPickup({ id: 1 }) });
+            failures[1](new Error("Unknown"));
+        });
+        expect(pathname).toBe("/pickups");
+        expect(screen.queryByRole("alert")).toBe(null);
+
+        // and so does the one whose page was left in the meantime
+        fireEvent.click(screen.getByRole("link", { name: "Orders" }));
+        await act(async () => {
+            scans[2]({ action: "opened", pickup: mockPickup({ id: 3 }) });
+        });
+        expect(pathname).toBe("/orders");
     });
 
     test("test_run_all", async () => {
@@ -731,5 +791,61 @@ describe("PickupsListTest", () => {
             resolve({ total: 1, pickups: [mockPickup({})] });
         });
         expect(screen.getByText("Nothing matches these filters")).toBeTruthy();
+    });
+
+    test("test_stale_counts", async () => {
+        // the counts of a fetch that is not the last one are ignored, as
+        // the ones of the store viewed before, and so is their failure
+        const fetches: [(value: unknown) => void, (reason: unknown) => void][] =
+            [];
+        api.countPickups = vi.fn().mockImplementation(
+            () =>
+                new Promise((resolve, reject) => {
+                    fetches.push([resolve, reject]);
+                })
+        );
+        await renderList();
+        const select = screen.getByRole("combobox");
+        for (const store of ["1", "2"]) {
+            await act(async () => {
+                fireEvent.change(select, { target: { value: store } });
+            });
+        }
+        await act(async () => {
+            fetches[2][0]({ ...COUNTS, active: 3 });
+        });
+        await act(async () => {
+            fetches[0][0]({ ...COUNTS, active: 9 });
+            fetches[1][1](new Error("Offline"));
+        });
+        expect(screen.getByText("3 need action, oldest first")).toBeTruthy();
+    });
+
+    test("test_board_loading", async () => {
+        // the cards of the board can't be selected nor acted on while the
+        // ones of another store replace them
+        const { container } = await renderList();
+        const disabled = () =>
+            Array.from(
+                container.querySelectorAll<HTMLInputElement>(
+                    ".pickups-list-card input, .pickups-list-card button"
+                )
+            ).map((element) => element.disabled);
+        expect(disabled()).toEqual([false, false, false, false, false]);
+        const listPickups = api.listPickups;
+        let resolve: () => void = () => {};
+        const loaded = new Promise<void>((r) => (resolve = r));
+        api.listPickups = vi.fn().mockImplementation(async (options) => {
+            await loaded;
+            return listPickups(options);
+        });
+        await act(async () => {
+            fireEvent.change(screen.getByRole("combobox"), {
+                target: { value: "2" }
+            });
+        });
+        expect(disabled()).toEqual([true, true, true, true, true]);
+        await act(async () => resolve());
+        expect(disabled()).toEqual([false, false, false, false, false]);
     });
 });

@@ -201,3 +201,9 @@
         grid-template-columns: minmax(0, 1fr);
     }
 }
+
+@media (max-width: 768px) {
+    .pickup-show-product {
+        min-width: 0;
+    }
+}

@@ -5,12 +5,20 @@ import { ScanDetector, scanValue } from "../utils/scan";
 /**
  * Verifies if the target of a key is a field, in which case the key is
  * typed into it (e.g. a code typed by hand, or scanned into the field)
- * and is neither taken as part of a scan nor kept from the field.
+ * and is neither taken as part of a scan nor kept from the field, the
+ * inputs with nothing to type (e.g. the checkbox of a pickup, focused
+ * once it's selected) being no fields.
  */
-const isField = (target: EventTarget | null): boolean =>
-    target instanceof HTMLElement &&
-    (target.isContentEditable ||
-        /^(input|textarea|select)$/i.test(target.nodeName));
+const isField = (target: EventTarget | null): boolean => {
+    if (target instanceof HTMLInputElement) {
+        return !/^(checkbox|radio|button|submit|reset)$/.test(target.type);
+    }
+    return (
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+            /^(textarea|select)$/i.test(target.nodeName))
+    );
+};
 
 /**
  * Listens to the scans of the barcode readers in the whole page, with

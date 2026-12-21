@@ -149,6 +149,7 @@ export interface Pickup {
     atcud?: string | null;
     return_code?: string | null;
     created: number;
+    since: number;
     dispatch_date?: number | null;
     receive_date?: number | null;
     ready_date?: number | null;
@@ -427,10 +428,17 @@ export class BudyAPI {
     /**
      * Resolves a scanned barcode (the tag of a parcel, an order or the
      * QR code of a transport slip) into its pickup, receiving its parcel
-     * when it's in transit to the store that scans it.
+     * when it's in transit to the store that scans it (the one of a shop
+     * account, or the provided one, that the back office is viewing as).
      */
-    async scanPickup(barcode: string): Promise<ScanResult> {
-        const response = await this._post("/api/pickups/scan", { barcode });
+    async scanPickup(
+        barcode: string,
+        store?: number | null
+    ): Promise<ScanResult> {
+        const response = await this._post("/api/pickups/scan", {
+            barcode,
+            store
+        });
         return (await response.json()) as ScanResult;
     }
 

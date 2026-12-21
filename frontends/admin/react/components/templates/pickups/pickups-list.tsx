@@ -143,7 +143,8 @@ export const PrintNotice: FC<{ outcome: PrintOutcome; pdfUrl: string }> = ({
  * Opens the pickups of the barcodes scanned by the readers (or typed
  * by hand), the tag of a parcel in transit to the store being received
  * by its scan, the address of the list (with its filters) being the
- * one the page of the pickup goes back to.
+ * one the page of the pickup goes back to, with the store the back
+ * office is viewing as (the one that receives the parcels).
  */
 export const PickupScanner: FC<{ list?: string }> = ({ list }) => {
     const api = useAPI();
@@ -151,12 +152,26 @@ export const PickupScanner: FC<{ list?: string }> = ({ list }) => {
     const [typing, setTyping] = useState(false);
     const [code, setCode] = useState("");
     const [error, setError] = useState<string | null>(null);
+    const filters = new URLSearchParams(list?.split("?")[1]);
+    const store = parseInt(filters.get("store") || "", 10) || null;
+
+    // keeps the number of the last scan, so that a scan that is not the
+    // last one (or whose page was left meanwhile) opens no pickup
+    const scan = useRef(0);
+    useEffect(
+        () => () => {
+            scan.current++;
+        },
+        []
+    );
 
     const open = async (barcode: string) => {
         const value = barcode.trim();
         if (!value) return;
+        const current = ++scan.current;
         try {
-            const result = await api.scanPickup(value);
+            const result = await api.scanPickup(value, store);
+            if (scan.current !== current) return;
             setError(null);
             setTyping(false);
             setCode("");
@@ -164,6 +179,7 @@ export const PickupScanner: FC<{ list?: string }> = ({ list }) => {
                 state: { list: list, scan: result.action }
             });
         } catch (err) {
+            if (scan.current !== current) return;
             setError(err instanceof Error ? err.message : "Scan failed");
         }
     };
@@ -377,9 +393,11 @@ export const PickupsList: FC = () => {
             { replace: true }
         );
 
-    // keeps the number of the last fetch of the pickups, so that the
-    // pickups of a fetch that is not the last one are ignored
+    // keeps the numbers of the last fetches of the pickups and of their
+    // counts, so that the ones of a fetch that is not the last one are
+    // ignored
     const fetch = useRef(0);
+    const count = useRef(0);
 
     useEffect(() => {
         api.listStores()
@@ -388,9 +406,13 @@ export const PickupsList: FC = () => {
     }, [api]);
 
     useEffect(() => {
+        const current = ++count.current;
+        const onCounts = (counts: PickupCounts | null) => {
+            if (count.current === current) setCounts(counts);
+        };
         api.countPickups(store)
-            .then(setCounts)
-            .catch(() => setCounts(null));
+            .then(onCounts)
+            .catch(() => onCounts(null));
     }, [api, store, refresh]);
 
     useEffect(() => {
@@ -534,6 +556,8 @@ export const PickupsList: FC = () => {
     const from = pickups.length ? (page - 1) * PAGE_SIZE + 1 : 0;
     const to = (page - 1) * PAGE_SIZE + pickups.length;
 
+    // the cards of the board can't be selected nor acted on while they're
+    // being replaced (e.g. by the ones of another store)
     const card = (pickup: Pickup) => (
         <li
             key={pickup.id}
@@ -548,6 +572,7 @@ export const PickupsList: FC = () => {
                     type="checkbox"
                     aria-label={`Select ${pickup.order.reference}`}
                     checked={selected.has(pickup.id)}
+                    disabled={loading}
                     onChange={() => onSelect(pickup)}
                 />
                 <Link
@@ -579,7 +604,7 @@ export const PickupsList: FC = () => {
                 <Button
                     variant="secondary"
                     size="sm"
-                    disabled={busy}
+                    disabled={busy || loading}
                     onClick={() => markReady([pickup])}
                 >
                     Mark ready

@@ -1,4 +1,4 @@
-import { Pickup, PickupCounts } from "../api/budy";
+import { Pickup, PickupCounts, PickupDetail } from "../api/budy";
 import { Variant } from "./order";
 
 export type PickupTab =
@@ -142,17 +142,6 @@ export const formatDuration = (seconds: number): string => {
 };
 
 /**
- * The time since the pickup entered its status, the time of its last
- * change of status (or of its creation).
- */
-export const pickupSince = (
-    pickup: Pickup & { events?: { timestamp: number }[] }
-) =>
-    pickup.events?.length
-        ? pickup.events[pickup.events.length - 1].timestamp
-        : pickup.created;
-
-/**
  * Describes the time a pickup waits at its stage, as shown in its card
  * (e.g. "17 h waiting" or "collect by 13 Dec"), with the time (in
  * seconds since the epoch) it's measured at.
@@ -164,7 +153,7 @@ export const pickupWaiting = (pickup: Pickup, now: number): string => {
     if (pickup.status === "ready" && pickup.deadline) {
         return `collect by ${formatShortDay(pickup.deadline)}`;
     }
-    return `${formatDuration(now - pickupSince(pickup))} waiting`;
+    return `${formatDuration(now - pickup.since)} waiting`;
 };
 
 /**
@@ -187,17 +176,26 @@ export interface Milestone {
  * The milestones of a pickup, from its sourcing to its collection, an
  * in-store reservation skipping the dispatch, the transit and the
  * reception of its parcel (as the items never leave the store).
+ *
+ * The time of the sourcing is the one of the last time a source was
+ * set (by hand, for the pickups that no single store holds).
  */
-export const pickupMilestones = (pickup: Pickup): Milestone[] => {
+export const pickupMilestones = (
+    pickup: Pickup & Pick<PickupDetail, "events">
+): Milestone[] => {
+    const status = pickup.mode === "reserve" ? "reserved" : "to_dispatch";
+    const sourced =
+        pickup.events.filter((event) => event.status === status).pop()
+            ?.timestamp ?? pickup.created;
     const steps: [string, number | null | undefined][] =
         pickup.mode === "reserve"
             ? [
-                  ["Reserved", pickup.created],
+                  ["Reserved", sourced],
                   ["Ready", pickup.ready_date],
                   ["Collected", pickup.collect_date]
               ]
             : [
-                  ["Sourced", pickup.source ? pickup.created : null],
+                  ["Sourced", pickup.source ? sourced : null],
                   ["Dispatched", pickup.dispatch_date],
                   ["In transit", pickup.dispatch_date],
                   ["Received", pickup.receive_date],
@@ -219,5 +217,6 @@ export const pickupMilestones = (pickup: Pickup): Milestone[] => {
  */
 export const pickupDaysLeft = (pickup: Pickup, now: number): number | null => {
     if (!pickup.deadline) return null;
-    return Math.ceil((pickup.deadline - now) / 86400);
+    const days = (pickup.deadline - now) / 86400;
+    return days < 0 ? Math.floor(days) : Math.ceil(days);
 };

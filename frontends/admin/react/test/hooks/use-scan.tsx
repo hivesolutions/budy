@@ -136,6 +136,28 @@ describe("UseScanTest", () => {
         expect(onScan).toHaveBeenCalledWith("TRF00001");
     });
 
+    test("test_use_scan_checkbox", () => {
+        // the inputs with nothing to type (e.g. the checkbox of a pickup,
+        // focused once it's selected) don't keep the scan from the page
+        const onScan = vi.fn();
+        renderHook(() => useScan(onScan));
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        document.body.appendChild(input);
+        input.focus();
+        type(input, "TRF00001");
+        expect(onScan).toHaveBeenCalledWith("TRF00001");
+        expect(input.checked).toBe(false);
+
+        // while the other fields keep the keys typed into them
+        for (const name of ["textarea", "select"]) {
+            const field = document.createElement(name);
+            document.body.appendChild(field);
+            type(field, "TRF00002");
+        }
+        expect(onScan).toHaveBeenCalledTimes(1);
+    });
+
     test("test_use_scan_handler", () => {
         // the handler of the last render is the one called, as the
         // components that use the hook create a new one each time

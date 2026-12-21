@@ -227,6 +227,7 @@ export class ScanDetector {
         this.typedSequence = "";
         this.previousTime = null;
         this.initialTime = null;
+        this.ignoring = false;
     }
 }
 

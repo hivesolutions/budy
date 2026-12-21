@@ -444,6 +444,16 @@ describe("BudyAPITest", () => {
         expect(url).toBe("https://budy.example.com/api/pickups/scan");
         expect(options.method).toBe("POST");
         expect(JSON.parse(options.body)).toEqual({ barcode: "TRF00001" });
+
+        // the parcels are received by the store the office is viewing as
+        fetch.mockResolvedValue(
+            new Response(JSON.stringify(result), { status: 200 })
+        );
+        await api.scanPickup("TRF00001", 2);
+        expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({
+            barcode: "TRF00001",
+            store: 2
+        });
     });
 
     test("test_print_tags", async () => {

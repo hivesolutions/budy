@@ -246,6 +246,16 @@ describe("ScanTest", () => {
         expect(detector.typedSequence).toBe("");
         expect(detector.previousTime).toBe(null);
         expect(detector.initialTime).toBe(null);
+
+        // the keys ignored after the ones typed by a person are no longer
+        // ignored, so that the scan right after the reset is detected
+        type(detector, "TR", 2000, LETTER_INTERVAL + 20);
+        expect(detector.ignoring).toBe(true);
+        detector.reset();
+        expect(type(detector, "TRF00001", 9000)).toEqual({
+            value: "TRF00001",
+            alternative: "TRF00001"
+        });
     });
 
     test("test_scan_value", () => {

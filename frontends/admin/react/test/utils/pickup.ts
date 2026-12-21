@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { Pickup } from "../../api/budy";
+import { PickupDetail } from "../../api/budy";
 import {
     BOARD_STAGES,
     PICKUP_TABS,
@@ -11,13 +11,12 @@ import {
     pickupDaysLeft,
     pickupMilestones,
     pickupRoute,
-    pickupSince,
     pickupWaiting
 } from "../../utils";
 
 const NOW = new Date(2026, 11, 15, 14, 0, 0).getTime() / 1000;
 
-const mockPickup = (values: Partial<Pickup>): Pickup =>
+const mockPickup = (values: Partial<PickupDetail>): PickupDetail =>
     ({
         id: 1,
         status: "to_dispatch",
@@ -27,10 +26,12 @@ const mockPickup = (values: Partial<Pickup>): Pickup =>
         order: { id: 1, reference: "BD-000001", status: "paid", total: 10 },
         store: { id: 1, name: "Norte" },
         source: { id: 2, name: "Sul" },
-        created: NOW - 3600,
+        created: NOW - 2 * 3600,
+        since: NOW - 3600,
         notifications: [],
+        events: [{ status: "to_dispatch", timestamp: NOW - 2 * 3600 }],
         ...values
-    }) as Pickup;
+    }) as PickupDetail;
 
 describe("PickupTest", () => {
     test("test_pickup_tabs", () => {
@@ -107,23 +108,9 @@ describe("PickupTest", () => {
         expect(formatDuration(86400 * 3)).toBe("3 d");
     });
 
-    test("test_pickup_since", () => {
-        // the time of the last change of status, or of the creation of
-        // the pickup when its changes are not known (as in the lists)
-        expect(pickupSince(mockPickup({}))).toBe(NOW - 3600);
-        expect(
-            pickupSince({
-                ...mockPickup({}),
-                events: [
-                    { status: "to_dispatch", timestamp: NOW - 3600 },
-                    { status: "in_transit", timestamp: NOW - 600 }
-                ]
-            })
-        ).toBe(NOW - 600);
-        expect(pickupSince({ ...mockPickup({}), events: [] })).toBe(NOW - 3600);
-    });
-
     test("test_pickup_waiting", () => {
+        // the wait is the one in the status of the pickup, and not the
+        // one since its creation
         expect(pickupWaiting(mockPickup({}), NOW)).toBe("1 h waiting");
         expect(
             pickupWaiting(
@@ -176,6 +163,23 @@ describe("PickupTest", () => {
         expect(milestones[1].time).toBe(NOW - 600);
         expect(milestones[3].time).toBe(null);
 
+        expect(milestones[0].time).toBe(NOW - 2 * 3600);
+
+        // the sourcing is the last one, as set by hand for the pickups
+        // that waited for their source (or had it changed)
+        const events = [
+            { status: "to_source", timestamp: NOW - 9000 },
+            { status: "to_dispatch", timestamp: NOW - 900 },
+            { status: "to_dispatch", timestamp: NOW - 300 },
+            { status: "in_transit", timestamp: NOW - 60 }
+        ];
+        expect(pickupMilestones(mockPickup({ events: events }))[0].time).toBe(
+            NOW - 300
+        );
+        expect(pickupMilestones(mockPickup({ events: [] }))[0].time).toBe(
+            NOW - 2 * 3600
+        );
+
         // a pickup with no source has nothing done yet
         expect(
             pickupMilestones(mockPickup({ source: null })).some(
@@ -191,9 +195,15 @@ describe("PickupTest", () => {
             mockPickup({
                 mode: "reserve",
                 status: "ready",
-                ready_date: NOW - 60
+                ready_date: NOW - 60,
+                events: [
+                    { status: "to_source", timestamp: NOW - 9000 },
+                    { status: "reserved", timestamp: NOW - 120 },
+                    { status: "ready", timestamp: NOW - 60 }
+                ]
             })
         );
+        expect(milestones[0].time).toBe(NOW - 120);
         expect(
             milestones.map((milestone) => [
                 milestone.label,
@@ -218,5 +228,11 @@ describe("PickupTest", () => {
         expect(
             pickupDaysLeft(mockPickup({ deadline: NOW - 2 * 86400 }), NOW)
         ).toBe(-2);
+
+        // a deadline that just passed is already a negative one
+        expect(pickupDaysLeft(mockPickup({ deadline: NOW - 3600 }), NOW)).toBe(
+            -1
+        );
+        expect(pickupDaysLeft(mockPickup({ deadline: NOW }), NOW)).toBe(0);
     });
 });

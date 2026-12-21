@@ -38,7 +38,6 @@ export {
     pickupDaysLeft,
     pickupMilestones,
     pickupRoute,
-    pickupSince,
     pickupWaiting
 } from "./pickup";
 export { ScanDetector, scanValue } from "./scan";
