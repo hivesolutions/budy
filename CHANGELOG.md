@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-*
+* Tests organized in the same directory structure as the code they cover
 
 ### Fixed
 
