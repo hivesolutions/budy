@@ -15,6 +15,8 @@ import { Login } from "./components/templates/login/login";
 import { Home } from "./components/templates/home/home";
 import { OrdersList } from "./components/templates/orders/orders-list";
 import { OrderShow } from "./components/templates/orders/order-show";
+import { PickupsList } from "./components/templates/pickups/pickups-list";
+import { PickupShow } from "./components/templates/pickups/pickup-show";
 
 import "./app.css";
 
@@ -113,6 +115,11 @@ const Layout: FC = () => {
                         <Route
                             path="/orders/:id"
                             element={<OrderShow />}
+                        />
+                        <Route path="/pickups" element={<PickupsList />} />
+                        <Route
+                            path="/pickups/:id"
+                            element={<PickupShow />}
                         />
                         <Route
                             path="*"

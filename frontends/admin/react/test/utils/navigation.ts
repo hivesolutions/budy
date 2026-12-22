@@ -19,6 +19,11 @@ describe("NavigationTest", () => {
             { label: "Orders", path: "/orders" },
             { label: "BD 000012", path: "/orders/BD%20000012" }
         ]);
+        expect(getBreadcrumbs("/pickups/7")).toEqual([
+            { label: "Store", path: null },
+            { label: "Store pickups", path: "/pickups" },
+            { label: "7", path: "/pickups/7" }
+        ]);
     });
 
     test("test_get_breadcrumbs_invalid", () => {

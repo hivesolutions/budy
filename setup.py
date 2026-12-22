@@ -53,7 +53,10 @@ setuptools.setup(
     package_dir={"": os.path.normpath("src")},
     package_data={
         "budy": [
+            "bundles/*.json",
             "static/css/*.css",
+            "static/fonts/*",
+            "static/images/tag/*",
             "static/js/*.js",
             "static/admin-ui/*",
             "templates/*.tpl",

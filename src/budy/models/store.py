@@ -28,9 +28,16 @@ __copyright__ = "Copyright (c) 2008-2024 Hive Solutions Lda."
 __license__ = "Apache License, Version 2.0"
 """ The license for the module """
 
+import re
+
 import appier
 
 from . import base
+
+NUMBER_REGEX = re.compile(r"^\s*(\d+)\s*[-.:]?\s*(.*)$")
+""" The regular expression that matches the number at the start
+of the name of a store (eg: 09 in 09-NorteShopping), capturing
+the number and the rest of the name """
 
 
 class Store(base.BudyBase):
@@ -80,3 +87,72 @@ class Store(base.BudyBase):
 
         omni_id = (self.meta or dict()).get("omni_id", None)
         return int(omni_id) if omni_id else None
+
+    @property
+    def print_node(self):
+        """
+        The identifier of the Colony Print node that prints the tags
+        of the store pickups packed by the store (in its label printer),
+        as set in the meta of the store.
+
+        :rtype: String
+        :return: The identifier of the Colony Print node, or none in
+        case the store has no printer for the tags.
+        """
+
+        return (self.meta or dict()).get("print_node", None) or None
+
+    @property
+    def print_printer(self):
+        """
+        The name of the printer of the Colony Print node of the store
+        that prints the tags, as set in the meta of the store, the
+        default printer of the node being used when it's not set.
+
+        :rtype: String
+        :return: The name of the printer, or none for the default
+        printer of the node.
+        """
+
+        return (self.meta or dict()).get("print_printer", None) or None
+
+    @property
+    def code(self):
+        """
+        The short code of the store (eg: NSH), as set in the meta of
+        the store, shown big in the tags of the store pickups so that
+        the parcels are told apart at a glance.
+
+        :rtype: String
+        :return: The short code of the store, or none in case the store
+        has no code set.
+        """
+
+        return (self.meta or dict()).get("code", None) or None
+
+    @property
+    def number(self):
+        """
+        The number of the store, as the start of its name (eg: 09 for
+        09-NorteShopping), as the stores of a brand are named.
+
+        :rtype: String
+        :return: The number of the store, or none in case its name does
+        not start with one.
+        """
+
+        match = NUMBER_REGEX.match(self.name or "")
+        return match.group(1) if match else None
+
+    @property
+    def short_name(self):
+        """
+        The name of the store without its number (eg: NorteShopping for
+        09-NorteShopping), its complete name when it has no number.
+
+        :rtype: String
+        :return: The name of the store without its number.
+        """
+
+        match = NUMBER_REGEX.match(self.name or "")
+        return (match.group(2) if match else None) or self.name
