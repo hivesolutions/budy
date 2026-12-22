@@ -8,7 +8,7 @@ jobs:
     name: Build
     strategy:
       matrix:
-        python-version: ["3.14"]
+        python-version: ["3.15"]
     runs-on: ubuntu-latest
     container: python:${{ matrix.python-version }}
 
@@ -32,7 +32,7 @@ jobs:
           pip install -r extra.py2.txt
 
       - name: Check formatting
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.15'
         run: |
           pip install black
           black . --check

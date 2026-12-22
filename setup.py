@@ -94,6 +94,7 @@ setuptools.setup(
         "Programming Language :: Python :: 3.12",
         "Programming Language :: Python :: 3.13",
         "Programming Language :: Python :: 3.14",
+        "Programming Language :: Python :: 3.15",
     ],
     long_description=open(os.path.join(os.path.dirname(__file__), "README.md"), "rb")
     .read()
