@@ -2506,49 +2506,13 @@ class Order(bundle.Bundle):
         Locks the order for an import into Omni, refusing the lock while
         another import holds it, unless that lock is stale (older than the
         timeout, eg: as the process that held it was killed).
-
-        With MongoDB the lock is taken atomically, setting the new lock only
-        in case the current one is still the one read, so that from concurrent
-        imports a single one of them gets the lock. With any other engine
-        (eg: TinyDB) no lock is taken, as it has no such atomic operation.
         """
 
-        # takes no lock with an engine other than MongoDB, as the lock
-        # depends on its atomic find and modify operation
-        if not self.__class__._is_mongo():
-            return
-
-        # retrieves the current lock of the order from the data source (as
-        # the instance may be stale), refusing a lock that is still valid
-        current = time.time()
-        store = self._get_store()
-        model = store.find_one({"_id": self._id})
-        lock = model.get("omni_lock", None) if model else None
-        if lock and current - lock < OMNI_TIMEOUT:
-            raise appier.OperationalError(
-                message="Order already being imported into Omni", code=409
-            )
-
-        # sets the new lock only in case the current one is still the one
-        # read, the lock being refused in case another import took it first
-        model = store.find_and_modify(
-            {"_id": self._id, "omni_lock": lock}, {"$set": {"omni_lock": current}}
+        self._lock_field(
+            "omni_lock",
+            OMNI_TIMEOUT,
+            message="Order already being imported into Omni",
         )
-        if not model:
-            raise appier.OperationalError(
-                message="Order already being imported into Omni", code=409
-            )
-        self.omni_lock = current
 
     def _unlock_omni(self):
-        # releases the lock of the order (with MongoDB, the only engine that
-        # takes it), only in case it's still the one set by this import, as
-        # it may have been taken by another import in the meantime (as stale)
-        if not self.__class__._is_mongo():
-            return
-        store = self._get_store()
-        store.find_and_modify(
-            {"_id": self._id, "omni_lock": self.omni_lock},
-            {"$set": {"omni_lock": 0.0}},
-        )
-        self.omni_lock = 0.0
+        self._unlock_field("omni_lock")
