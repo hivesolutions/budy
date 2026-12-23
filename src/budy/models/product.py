@@ -38,6 +38,11 @@ from . import base
 from . import bundle
 from . import currency as _currency
 
+OMNI_TIMEOUT = 600
+""" The time (in seconds) after which the lock of a sync of
+a product from Omni is considered stale (eg: as the process
+that held it was killed) and may be taken by another sync """
+
 
 class Product(base.BudyBase):
     GENDER_S = {"Male": "Male", "Female": "Female", "Child": "Child", "Both": "Both"}
@@ -236,6 +241,36 @@ class Product(base.BudyBase):
 
     live_model = appier.field(type=appier.references("LiveModel", name="id"))
 
+    omni_lock = appier.field(
+        type=float,
+        initial=0.0,
+        safe=True,
+        private=True,
+        observations="""The time at which the running sync of the
+        product from Omni locked it (zero while no sync runs), so
+        that a single sync of the product runs at a time""",
+    )
+
+    omni_sync = appier.field(
+        type=float,
+        initial=0.0,
+        safe=True,
+        private=True,
+        observations="""The time of the last sync of the product
+        from Omni run by hand, so that it's not overwritten by the
+        sync of the complete catalogue with data read before it""",
+    )
+
+    omni_sync_measurements = appier.field(
+        type=float,
+        initial=0.0,
+        safe=True,
+        private=True,
+        observations="""The time of the last sync of the measurements
+        of the product from Omni run by hand, as they are an option
+        of the sync of the product""",
+    )
+
     @classmethod
     def validate(cls):
         return super(Product, cls).validate() + [
@@ -253,6 +288,15 @@ class Product(base.BudyBase):
             appier.not_empty("category_s"),
             appier.not_empty("collection_s"),
         ]
+
+    @classmethod
+    def create_names(cls):
+        # removes the fields that control the sync from Omni, as the form of the
+        # admin would otherwise set them to the values of when it was opened
+        names = super(Product, cls).create_names()
+        for name in ("omni_lock", "omni_sync", "omni_sync_measurements"):
+            names.remove(name)
+        return names
 
     @classmethod
     def list_names(cls):
@@ -898,6 +942,31 @@ class Product(base.BudyBase):
             return
         self.save()
 
+    @appier.operation(
+        name="Sync Omni",
+        parameters=(("Sizes", "measurements", bool, True),),
+        level=2,
+    )
+    def sync_omni_s(self, measurements=True):
+        """
+        Syncs the product from Omni right away (its information, images,
+        stock and prices), apart from the sync of the complete catalogue
+        run by the Omni bot, no other product being changed.
+
+        :type measurements: bool
+        :param measurements: If the sizes (measurements) of the product
+        should also be synced, the stock and the prices of a product with
+        sizes being the ones of its sizes.
+        """
+
+        import budy
+
+        # uses a bot of its own with the Omni client of the application, so
+        # that no client is shared with the (running) bot of the scheduler
+        bot = budy.OmniBot(owner=self.owner)
+        bot.api = self.owner.get_omni_api()
+        bot.sync_product_single(self, measurements=measurements)
+
     @appier.operation(name="Ensure Quantity", level=2, devel=True)
     def ensure_quantity_s(self, quantity=1.0):
         if self.quantity_hand:
@@ -1005,6 +1074,22 @@ class Product(base.BudyBase):
     @property
     def is_price_provided(self):
         return True if self.price_provider else False
+
+    def _lock_omni(self):
+        """
+        Locks the product for a sync from Omni, refusing the lock while
+        another sync holds it, unless that lock is stale (older than the
+        timeout, eg: as the process that held it was killed).
+        """
+
+        self._lock_field(
+            "omni_lock",
+            OMNI_TIMEOUT,
+            message="Product already being synced from Omni",
+        )
+
+    def _unlock_omni(self):
+        self._unlock_field("omni_lock")
 
     def _reset_labels(self):
         self.labels = []

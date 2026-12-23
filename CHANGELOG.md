@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Store pickups run by budy, sourcing the items from the stock of the shops, with optional Omni transfers, printable tags with barcodes, scanning on arrival, hand-over by code, reminders and expiry - [#57](https://github.com/hivesolutions/budy/issues/57)
 * Store pickups in the admin, with a board of their stages, a tracking page per pickup, barcode scanning, tags printed straight to the label printers of the shops and shop accounts limited to their own pickups - [#59](https://github.com/hivesolutions/budy/issues/59)
 * Store pickup tags for 4 x 6 in labels, with Data Matrix codes, the logo of the brand, handling hints and a Portuguese version - [#59](https://github.com/hivesolutions/budy/issues/59)
+* Sync of a single product from Omni on demand, with its images, stock, prices and, optionally, its sizes - [#96](https://github.com/hivesolutions/budy/issues/96)
 * Order created event, notified once when the order is placed, before the one of its payment - [#292](https://github.com/hivesolutions/ustore-neo/issues/292)
 * Ready status of the orders picked up in a store, marked from the back office and notified once - [#292](https://github.com/hivesolutions/ustore-neo/issues/292)
 * Review bot asking for an opinion on the orders some days after they are received, once per order - [#292](https://github.com/hivesolutions/ustore-neo/issues/292)
@@ -25,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-*
+* Products no longer left with only some of their images when their sync from Omni fails halfway - [#96](https://github.com/hivesolutions/budy/issues/96)
 
 ## [0.20.1] - 2026-12-17
 

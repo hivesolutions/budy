@@ -28,6 +28,8 @@ __copyright__ = "Copyright (c) 2008-2024 Hive Solutions Lda."
 __license__ = "Apache License, Version 2.0"
 """ The license for the module """
 
+import time
+
 import appier
 import appier_extras
 
@@ -178,3 +180,60 @@ class BudyBase(appier_extras.admin.Base):
             entity.save()
         for name, value in appier.legacy.iteritems(values):
             setattr(self, name, value)
+
+    def _lock_field(self, name, timeout, message=None):
+        """
+        Locks the entity through the provided (time) field, refusing the
+        lock while another holder has it, unless that lock is stale (older
+        than the timeout, eg: as the process that held it was killed).
+
+        With MongoDB the lock is taken atomically, setting the new lock only
+        in case the current one is still the one read, so that from concurrent
+        requests a single one of them gets the lock. With any other engine
+        (eg: TinyDB) no lock is taken, as it has no such atomic operation.
+
+        :type name: String
+        :param name: The name of the field that holds the time at which the
+        entity was locked (zero while it's not locked).
+        :type timeout: float
+        :param timeout: The time (in seconds) after which the lock is
+        considered stale and may be taken by another holder.
+        :type message: String
+        :param message: The message of the error raised in case the lock
+        is refused.
+        """
+
+        # takes no lock with an engine other than MongoDB, as the lock
+        # depends on its atomic find and modify operation
+        if not self.__class__._is_mongo():
+            return
+
+        # retrieves the current lock of the entity from the data source (as
+        # the instance may be stale), refusing a lock that is still valid
+        current = time.time()
+        store = self._get_store()
+        model = store.find_one({"_id": self._id})
+        lock = model.get(name, None) if model else None
+        if lock and current - lock < timeout:
+            raise appier.OperationalError(message=message, code=409)
+
+        # sets the new lock only in case the current one is still the one
+        # read, the lock being refused in case another holder took it first
+        model = store.find_and_modify(
+            {"_id": self._id, name: lock}, {"$set": {name: current}}
+        )
+        if not model:
+            raise appier.OperationalError(message=message, code=409)
+        setattr(self, name, current)
+
+    def _unlock_field(self, name):
+        # releases the lock of the entity (with MongoDB, the only engine that
+        # takes it), only in case it's still the one set by this instance, as
+        # it may have been taken by another holder in the meantime (as stale)
+        if not self.__class__._is_mongo():
+            return
+        store = self._get_store()
+        store.find_and_modify(
+            {"_id": self._id, name: getattr(self, name)}, {"$set": {name: 0.0}}
+        )
+        setattr(self, name, 0.0)
