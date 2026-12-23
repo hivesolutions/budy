@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 * Products no longer left with only some of their images when their sync from Omni fails halfway - [#96](https://github.com/hivesolutions/budy/issues/96)
+* Sizes created by hand no longer removed by the sync from Omni
+* Stock of a product sold while its images are synced from Omni no longer put back
+* Sync from Omni no longer stopped by a single product that fails, only by several in a row or when the products of the store can't be listed
+* Products and sizes renamed in Omni no longer created without stock and prices
 
 ## [0.20.1] - 2026-12-17
 
