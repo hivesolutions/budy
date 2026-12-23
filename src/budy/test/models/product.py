@@ -286,6 +286,18 @@ class ProductTest(unittest.TestCase):
         self.assertEqual("omni_lock" in product, False)
         self.assertEqual("omni_sync" in product, False)
 
+        # neither are they set from the data of a request, that would be able
+        # to keep the product out of the sync of the catalogue
+        product = budy.Product.new(
+            dict(short_description="product", omni_lock=1.0, omni_sync=1.0),
+            build=False,
+            fill=False,
+        )
+
+        self.assertEqual(product.short_description, "product")
+        self.assertEqual("omni_lock" in product.model, False)
+        self.assertEqual("omni_sync" in product.model, False)
+
     def test_discount(self):
         product = budy.Product(
             short_description="product", gender="Male", price=10.0, quantity_hand=None

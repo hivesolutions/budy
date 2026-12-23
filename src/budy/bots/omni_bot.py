@@ -626,17 +626,14 @@ class OmniBot(base.Bot):
         api = self.get_api()
         object_id = entity["object_id"]
 
-        merchandise = (
-            api.list_store_merchandise(
+        if self.store:
+            merchandise = api.list_store_merchandise(
                 store_id=self.store,
                 **{"filters[]": ["object_id:equals:%d" % object_id]}
             )
-            if self.store
-            else []
-        )
-        if merchandise:
-            inventory_line, inventory_lines = self.get_inventory_lines(object_id)
-            return merchandise[0], inventory_line, inventory_lines
+            if merchandise:
+                inventory_line, inventory_lines = self.get_inventory_lines(object_id)
+                return merchandise[0], inventory_line, inventory_lines
 
         merchandise = dict(entity)
         merchandise.pop("stock_on_hand", None)

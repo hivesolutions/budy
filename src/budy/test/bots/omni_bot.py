@@ -325,7 +325,7 @@ class OmniBotTest(unittest.TestCase):
         product.save()
         budy.Product.get(product_id="P2").delete()
 
-        budy.Product.find = lambda *args, **kwargs: products
+        budy.Product.find = classmethod(lambda cls, *args, **kwargs: products)
         try:
             bot.fix_products_db()
         finally:
@@ -370,7 +370,7 @@ class OmniBotTest(unittest.TestCase):
         measurement.quantity_hand = 9.0
         measurement.save()
 
-        budy.Measurement.find = lambda *args, **kwargs: measurements
+        budy.Measurement.find = classmethod(lambda cls, *args, **kwargs: measurements)
         try:
             bot.fix_measurements_db()
 
