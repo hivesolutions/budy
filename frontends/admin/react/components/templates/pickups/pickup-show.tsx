@@ -22,6 +22,7 @@ import {
     TimelineEvent
 } from "../../molecules";
 import {
+    CHANNELS,
     formatDate,
     formatMoney,
     formatPickupStatus,
@@ -63,9 +64,12 @@ const SCAN_NOTICES = new Map<string, string>([
 export const pickupEvents = (pickup: PickupDetail): TimelineEvent[] => {
     const store = pickup.store.name;
     const source = pickup.source?.name;
-    const notice = pickupNotices(pickup.messages).find(
-        ({ name }) => name === "pickup.ready"
-    );
+
+    // only the channels that reach the customer tell that the code was sent,
+    // as an event may have other handlers (e.g. the ones of other systems)
+    const notice = pickupNotices(
+        pickup.messages.filter(({ channel }) => CHANNELS.has(channel))
+    ).find(({ name }) => name === "pickup.ready");
     const titles: Record<string, [string, string?, TimelineEvent["variant"]?]> =
         {
             to_source: ["Waiting for a source", "No shop holds every item"],
@@ -83,7 +87,7 @@ export const pickupEvents = (pickup: PickupDetail): TimelineEvent[] => {
                 "Ready",
                 notice
                     ? `The pickup code was sent by ${notice.channels}`
-                    : "No notification is set to send the pickup code",
+                    : "The pickup code was not sent to the customer",
                 "success"
             ],
             collected: ["Collected", "Handed over with the code", "success"],
@@ -454,9 +458,11 @@ const PickupPage: FC = () => {
                                 {" · "}
                                 {pickup.overdue
                                     ? "past the deadline"
-                                    : `${daysLeft} ${
-                                          daysLeft === 1 ? "day" : "days"
-                                      } left`}
+                                    : daysLeft === 0
+                                      ? "last day"
+                                      : `${daysLeft} ${
+                                            daysLeft === 1 ? "day" : "days"
+                                        } left`}
                             </span>
                             {pickup.overdue && (
                                 <Button

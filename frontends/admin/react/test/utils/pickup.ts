@@ -138,6 +138,11 @@ describe("PickupTest", () => {
     test("test_format_short_day", () => {
         expect(formatShortDay(NOW)).toBe("15 Dec");
         expect(formatShortDay(NOW + 17 * 86400)).toBe("1 Jan");
+
+        // the end of a day in UTC is that day, even where it's already the
+        // following one (e.g. in Portugal, in the summer)
+        const end = Date.UTC(2027, 6, 2, 23, 59, 59) / 1000;
+        expect(formatShortDay(end)).toBe("2 Jul");
     });
 
     test("test_pickup_notices", () => {
@@ -258,7 +263,14 @@ describe("PickupTest", () => {
         expect(
             pickupDaysLeft(mockPickup({ deadline: NOW + 10 * 86400 }), NOW)
         ).toBe(10);
+
+        // the last day counts as none, whatever the hour of its deadline
         expect(pickupDaysLeft(mockPickup({ deadline: NOW + 3600 }), NOW)).toBe(
+            0
+        );
+        const end = (Math.floor(NOW / 86400) + 11) * 86400 - 1;
+        expect(pickupDaysLeft(mockPickup({ deadline: end }), NOW)).toBe(10);
+        expect(pickupDaysLeft(mockPickup({ deadline: end }), end - 86400)).toBe(
             1
         );
         expect(

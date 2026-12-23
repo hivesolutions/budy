@@ -50,16 +50,14 @@ class PickupTest(unittest.TestCase):
     def setUp(self):
         self.app = budy.BudyApp(level=logging.ERROR)
         appier.conf_s("PICKUP_TRANSFER", True)
-        for handler in ("http", "nexmo"):
-            event = appier_extras.admin.Event(name="pickup.*", handler=handler)
-            event.save()
+        self._create_event("http")
         self.notifications = []
         self.handlers = []
         self._notify_g = appier_extras.admin.Event.__dict__.get("notify_g", None)
         appier_extras.admin.Event.notify_g = classmethod(
             lambda cls, name, handlers=None, arguments=None: (
                 self.notifications.append((name, arguments["params"])),
-                self.handlers.append(handlers),
+                self.handlers.extend(handlers),
             )
         )
 
@@ -591,6 +589,7 @@ class PickupTest(unittest.TestCase):
         self.assertRaises(appier.AssertionError, pickup.receive_s)
 
     def test_mark_ready(self):
+        self._create_event("nexmo", name="pickup.ready")
         pickup = self._create_dispatched()
         pickup.receive_s()
 
@@ -598,12 +597,15 @@ class PickupTest(unittest.TestCase):
         pickup = budy.Pickup.get(id=pickup.id)
         order = budy.Order.get(id=pickup.order.id)
 
-        # the pickup waits for the customer (10 days by default) and the
-        # order is sent, the customer being notified with the code
+        # the pickup waits for the customer (10 days by default, until the end
+        # of the last one) and the order is sent, the customer being notified
+        # with the code
         self.assertEqual(pickup.status, "ready")
-        self.assertEqual(pickup.deadline - pickup.ready_date, 10 * 86400)
+        day = pickup.ready_date // 86400
+        self.assertEqual(pickup.deadline, (day + 11) * 86400 - 1)
         self.assertEqual(order.status, "sent")
         self.assertEqual(pickup.notifications, ["pickup.ready"])
+        self.assertEqual(self.handlers, ["http", "nexmo"])
         name, params = self.notifications[0]
         code = budy.Pickup.get(id=pickup.id, rules=False).code
         self.assertEqual(name, "pickup.ready")
@@ -638,7 +640,8 @@ class PickupTest(unittest.TestCase):
             appier.conf_r("PICKUP_WINDOW_DAYS")
 
         self.assertEqual(pickup.status, "ready")
-        self.assertEqual(pickup.deadline - pickup.ready_date, 2 * 86400)
+        day = int(pickup.ready_date) // 86400
+        self.assertEqual(pickup.deadline, (day + 3) * 86400 - 1)
         self.assertEqual(budy.Order.get(id=order.id).status, "sent")
 
     def test_mark_ready_invalid(self):
@@ -1330,6 +1333,7 @@ class PickupTest(unittest.TestCase):
         self.assertEqual(budy.Pickup.get(id=pickup.id).transport_slip_id, 901)
 
     def test_notify(self):
+        self._create_event("nexmo", name="pickup.ready")
         pickup = self._create_ready()
 
         # a notification sent again is recorded once, to the email given
@@ -1364,7 +1368,30 @@ class PickupTest(unittest.TestCase):
 
         self.assertEqual(self.notifications[-1][1]["deadline"], None)
 
+    def test_notify_phone_stale(self):
+        self._create_event("nexmo")
+        self._create_ready()
+        stale = budy.Pickup.find_e(status="ready")[0]
+        self.assertEqual(stale.mobile, "351912345678")
+
+        # the number is the one that the order has when it's notified, even
+        # through an instance loaded before its change (eg: by the bot)
+        address = budy.Address.get(id=stale.order.billing_address.id)
+        address.phone_number = "933 333 333"
+        address.save()
+        stale.notify_s("pickup.reminder")
+
+        self.assertEqual(self.notifications[-1][1]["phone"], "351933333333")
+
+        address.phone_number = None
+        address.save()
+        stale.notify_s("pickup.last_call")
+
+        self.assertEqual(self.notifications[-1][1]["phone"], None)
+        self.assertEqual(self.handlers[-3:], ["http", "nexmo", "http"])
+
     def test_notify_no_phone(self):
+        self._create_event("nexmo")
         pickup = self._create_ready()
         address = pickup.order.billing_address
         address.phone_number = None
@@ -1374,7 +1401,7 @@ class PickupTest(unittest.TestCase):
         pickup = budy.Pickup.get(id=pickup.id)
         pickup.notify_s("pickup.reminder")
 
-        self.assertEqual(self.handlers, [["http", "nexmo"], ["http"]])
+        self.assertEqual(self.handlers, ["http", "nexmo", "http"])
         self.assertEqual(self.notifications[-1][1]["phone"], None)
         messages = budy.Pickup.get(id=pickup.id).messages
         self.assertEqual(
@@ -1383,8 +1410,8 @@ class PickupTest(unittest.TestCase):
         )
 
     def test_notify_no_events(self):
-        for event in appier_extras.admin.Event.find(handler="http"):
-            event.delete()
+        appier_extras.admin.Event.get(handler="http").delete()
+        event = self._create_event("nexmo")
         pickup = self._create_ready()
         address = pickup.order.billing_address
         address.phone_number = None
@@ -1396,18 +1423,85 @@ class PickupTest(unittest.TestCase):
         pickup.notify_s("pickup.reminder")
 
         pickup = budy.Pickup.get(id=pickup.id)
-        self.assertEqual(self.handlers, [["nexmo"]])
+        self.assertEqual(self.handlers, ["nexmo"])
         self.assertEqual(len(pickup.messages), 1)
         self.assertEqual(pickup.notifications, ["pickup.ready", "pickup.reminder"])
 
-        # neither is with no event set at all, nor for the disabled ones
-        event = appier_extras.admin.Event.get(handler="nexmo")
+        # neither is with its only event disabled, nor with no event at all, to
+        # a customer that has one
+        address.phone_number = "912 345 678"
+        address.save()
         event.enabled = False
         event.save()
+        budy.Pickup.get(id=pickup.id).notify_s("pickup.last_call")
+        event.delete()
+        budy.Pickup.get(id=pickup.id).notify_s("pickup.last_call")
+
+        self.assertEqual(self.handlers, ["nexmo"])
+        self.assertEqual(len(budy.Pickup.get(id=pickup.id).messages), 1)
+
+    def test_notify_failure(self):
+        calls = []
+        appier_extras.admin.Event.notify_g = self._notify_g
+        self.app.delay = lambda method, kwargs: calls.append(
+            kwargs["arguments"]["handler"]
+        )
+        self._create_event("invalid", name="pickup.ready")
+        self._create_event("nexmo")
+
+        # an event that fails (eg: with a handler that doesn't exist) keeps
+        # neither the other ones from being sent nor the pickup from being ready,
+        # only the ones that were sent being recorded
+        pickup = self._create_ready()
+
+        self.assertEqual(pickup.status, "ready")
+        self.assertEqual(calls, ["http", "nexmo"])
+        self.assertEqual(pickup.notifications, ["pickup.ready"])
+        self.assertEqual(
+            [message["channel"] for message in pickup.messages], ["http", "nexmo"]
+        )
+
+        # a notification that fails in every handler is not recorded, so that
+        # the bot sends it once its event is fixed
+        for event in appier_extras.admin.Event.find():
+            event.delete()
+        event = self._create_event("invalid")
+        pickup.ready_date = time.time() - 4 * 86400
+        pickup.save()
+        pickup.notify_s("pickup.reminder")
+
+        pickup = budy.Pickup.get(id=pickup.id)
+        self.assertEqual(calls, ["http", "nexmo"])
+        self.assertEqual(pickup.notifications, ["pickup.ready"])
+        self.assertEqual(len(pickup.messages), 2)
+        self.assertEqual(pickup.reminder, "pickup.reminder")
+
+        event.handler = "nexmo"
+        event.save()
+        pickup.notify_s("pickup.reminder")
+
+        self.assertEqual(calls, ["http", "nexmo", "nexmo"])
+        self.assertEqual(budy.Pickup.get(id=pickup.id).reminder, None)
+
+    def test_notify_concurrent(self):
+        pickup = self._create_ready()
+        other = budy.Pickup.get(id=pickup.id)
+        notify_g = appier_extras.admin.Event.notify_g
+
+        def notify_other(cls, name, handlers=None, arguments=None):
+            # notifies the pickup through another instance of it (eg: the one
+            # of the bot) while it's still being notified
+            appier_extras.admin.Event.notify_g = notify_g
+            other.notify_s("pickup.reminder")
+
+        # the notifications of both of them are recorded
+        appier_extras.admin.Event.notify_g = classmethod(notify_other)
         pickup.notify_s("pickup.last_call")
 
-        self.assertEqual(len(self.notifications), 1)
-        self.assertEqual(len(budy.Pickup.get(id=pickup.id).messages), 1)
+        pickup = budy.Pickup.get(id=pickup.id)
+        names = ["pickup.ready", "pickup.reminder", "pickup.last_call"]
+        self.assertEqual(pickup.notifications, names)
+        self.assertEqual([message["name"] for message in pickup.messages], names)
 
     def test_notify_stale(self):
         pickup = self._create_ready()
@@ -1579,6 +1673,9 @@ class PickupTest(unittest.TestCase):
             ("351912345678", "PT", "351912345678"),
             ("+34 612 345 678", "PT", "34612345678"),
             ("0034612345678", "ES", "34612345678"),
+            ("+33 (0)6 12 34 56 78", "FR", "33612345678"),
+            ("+44 (0) 7911 123456", None, "447911123456"),
+            ("+351 (0)912 345 678", "PT", "351912345678"),
             # a number with no dial prefix is not guessed for other countries,
             # as the code would be sent to the number of someone else
             ("912 345 678", "ES", None),
@@ -1600,6 +1697,11 @@ class PickupTest(unittest.TestCase):
             address.phone_number = phone
             address.country = country
             self.assertEqual(pickup.mobile, expected, phone)
+
+    def _create_event(self, handler, name="pickup.*"):
+        event = appier_extras.admin.Event(name=name, handler=handler)
+        event.save()
+        return event
 
     def _create_store(self, name, omni_id):
         store = budy.Store(name=name, currency_code="EUR")

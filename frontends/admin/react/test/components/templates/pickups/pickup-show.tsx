@@ -161,6 +161,7 @@ describe("PickupShowTest", () => {
                 ],
                 messages: [
                     { name: "pickup.ready", channel: "http", timestamp: NOW },
+                    { name: "pickup.ready", channel: "kafka", timestamp: NOW },
                     { name: "pickup.ready", channel: "nexmo", timestamp: NOW }
                 ]
             })
@@ -194,13 +195,22 @@ describe("PickupShowTest", () => {
             ["Waiting for a source", "No shop holds every item"]
         ]);
 
-        // a ready pickup whose customer was not notified, as there's no
-        // event set for it, is told so
-        expect(
-            pickupEvents(
-                mockPickup({ events: [{ status: "ready", timestamp: NOW }] })
-            )[0].detail
-        ).toBe("No notification is set to send the pickup code");
+        // a ready pickup whose customer was not notified is told so, even if
+        // its event was sent to another system
+        for (const messages of [
+            [],
+            [{ name: "pickup.ready", channel: "kafka", timestamp: NOW }],
+            [{ name: "pickup.reminder", channel: "http", timestamp: NOW }]
+        ]) {
+            expect(
+                pickupEvents(
+                    mockPickup({
+                        events: [{ status: "ready", timestamp: NOW }],
+                        messages: messages
+                    })
+                )[0].detail
+            ).toBe("The pickup code was not sent to the customer");
+        }
     });
 
     test("test_render", async () => {
@@ -591,7 +601,7 @@ describe("PickupShowTest", () => {
         const { container } = await renderShow();
         expect(
             container.querySelector(".pickup-show-deadline")?.textContent
-        ).toBe("Collect by 15 Dec · 1 day left");
+        ).toBe("Collect by 15 Dec · last day");
         await act(async () => {
             fireEvent.click(
                 screen.getByRole("button", { name: "Send reminder" })

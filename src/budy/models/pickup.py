@@ -45,7 +45,8 @@ from . import store
 
 WINDOW_DAYS = 10.0
 """ The default number of days a pickup waits to be collected
-at the store, once ready, before it expires """
+at the store, once ready, before it expires (at the end of the
+last one of them) """
 
 REMINDER_DAYS = [3.0, 8.0]
 """ The default number of days after which the reminders
@@ -594,7 +595,11 @@ class Pickup(base.BudyBase):
         )
         window = appier.conf("PICKUP_WINDOW_DAYS", WINDOW_DAYS, cast=float)
         self.ready_date = time.time()
-        self.deadline = self.ready_date + window * 86400
+
+        # the pickup waits until the end of the (UTC) day of its deadline, as
+        # that day is the one that the customer is told
+        deadline = self.ready_date + window * 86400
+        self.deadline = deadline - deadline % 86400 + 86399
         self._set_status("ready")
         self.save()
         order = self.order.reload()
@@ -883,7 +888,8 @@ class Pickup(base.BudyBase):
         `nexmo` for the SMS), recording it in the pickup.
 
         No SMS is sent to a customer with no (valid) mobile number in
-        the order, that still gets the other notifications.
+        the order, that still gets the other notifications, as it does
+        when one of the handlers fails (eg: as it doesn't exist).
 
         :type name: String
         :param name: The name of the event (eg: `pickup.ready`).
@@ -894,42 +900,55 @@ class Pickup(base.BudyBase):
         receiver = order.get("email", None)
         receiver = kwargs.get("email", receiver)
         code = getattr(self.reload(rules=False), "code", None)
-        phone = self.mobile
-        handlers = self._handlers(name, sms=bool(phone))
-        if handlers:
-            appier_extras.admin.Event.notify_g(
-                name,
-                handlers=handlers,
-                arguments=dict(
-                    params=dict(
-                        payload=pickup,
-                        pickup=pickup,
-                        order=order,
-                        code=code,
-                        receiver=receiver,
-                        phone=phone,
-                        store=self._ascii(self.store.short_name),
-                        deadline=self._day(self.deadline),
-                        extra=kwargs,
-                    )
-                ),
+
+        # retrieves the number from the current address of the order, as the
+        # instance may be stale (eg: the ones loaded by the bot), so that the
+        # pickup code is never sent to a number that was changed in the meantime
+        phone = self.reload().mobile
+        arguments = dict(
+            params=dict(
+                payload=pickup,
+                pickup=pickup,
+                order=order,
+                code=code,
+                receiver=receiver,
+                phone=phone,
+                store=self._ascii(self.store.short_name),
+                deadline=self._day(self.deadline),
+                extra=kwargs,
             )
+        )
+
+        # notifies through each handler on its own, so that the failure of one
+        # (eg: a badly typed handler) neither keeps the other ones from being
+        # sent nor makes the bot send them again in every tick
         timestamp = time.time()
-        messages = list(pickup.get("messages", None) or [])
-        messages += [
-            dict(name=name, channel=handler, timestamp=timestamp)
-            for handler in handlers
-        ]
-        notifications = list(pickup.get("notifications", None) or [])
-        exists = name in notifications
-        if not exists:
-            notifications.append(name)
+        messages = []
+        handlers = self._handlers(name, sms=bool(phone))
+        for handler in handlers:
+            try:
+                appier_extras.admin.Event.notify_g(
+                    name, handlers=[handler], arguments=arguments
+                )
+            except Exception as exception:
+                self.logger.warning(
+                    "Problem notifying %s of pickup %s through %s - %s ..."
+                    % (name, self.id, handler, exception)
+                )
+                continue
+            messages.append(dict(name=name, channel=handler, timestamp=timestamp))
+
+        # leaves out of the record a notification that failed in every handler,
+        # so that it's sent (eg: by the bot) once its events are fixed
+        if handlers and not messages:
+            return
 
         # stores only the notifications of the pickup (with a targeted update,
-        # from the ones of the reloaded pickup), as the instance may be stale,
-        # the pickup having been changed in the meantime (eg: collected while
-        # the bot reminds it), so that such changes are not overwritten
-        self._set_fields(notifications=notifications, messages=messages)
+        # that appends them), as the instance may be stale, the pickup having
+        # been changed in the meantime (eg: collected while the bot reminds it),
+        # so that such changes are not overwritten
+        exists = name in (pickup.get("notifications", None) or [])
+        self._push_fields(notifications=[] if exists else [name], messages=messages)
 
     @appier.link(name="Tag")
     def tag_url(self, absolute=False):
@@ -1065,7 +1084,10 @@ class Pickup(base.BudyBase):
         has no number to which an SMS can be sent.
         """
 
-        number = re.sub(r"[^0-9+]", "", self.phone or "")
+        # leaves out the trunk zero (eg: +33 (0)6 12 34 56 78), that is only
+        # dialed in the country of the number
+        number = (self.phone or "").replace("(0)", "")
+        number = re.sub(r"[^0-9+]", "", number)
         if number.startswith("00"):
             number = "+" + number[2:]
         if not number.startswith("+"):
@@ -1096,8 +1118,8 @@ class Pickup(base.BudyBase):
         return date.strftime("%d/%m/%Y")
 
     def _ascii(self, value):
-        # the value without its accents, as an SMS with any character that is
-        # not in the GSM alphabet holds less than half of the characters
+        # the value without its accents, as the characters that are not in the
+        # GSM alphabet may not reach the customer as written in an SMS
         value = unicodedata.normalize("NFKD", appier.legacy.u(value or ""))
         return appier.legacy.str(value.encode("ascii", "ignore"))
 

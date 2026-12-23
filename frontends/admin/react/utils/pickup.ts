@@ -167,12 +167,14 @@ export const pickupWaiting = (pickup: Pickup, now: number): string => {
 };
 
 /**
- * Formats a day as its day of the month and month (e.g. "13 Dec").
+ * Formats the day of a deadline as its day of the month and month (e.g.
+ * "13 Dec"), in UTC, as it's the one that the customer was told.
  */
 export const formatShortDay = (timestamp: number): string =>
     new Date(timestamp * 1000).toLocaleDateString("en-GB", {
         day: "numeric",
-        month: "short"
+        month: "short",
+        timeZone: "UTC"
     });
 
 export interface Notice {
@@ -252,11 +254,12 @@ export const pickupMilestones = (
 };
 
 /**
- * The days left for a ready pickup to be collected, negative once
- * its deadline passed, none when it has no deadline.
+ * The days left for a ready pickup to be collected, zero in its last
+ * (UTC) day, negative once its deadline passed, none when it has no
+ * deadline.
  */
 export const pickupDaysLeft = (pickup: Pickup, now: number): number | null => {
     if (!pickup.deadline) return null;
-    const days = (pickup.deadline - now) / 86400;
-    return days < 0 ? Math.floor(days) : Math.ceil(days);
+    const days = Math.floor(pickup.deadline / 86400) - Math.floor(now / 86400);
+    return pickup.deadline < now ? Math.min(days, -1) : days;
 };
