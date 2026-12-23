@@ -30,12 +30,18 @@ __license__ = "Apache License, Version 2.0"
 
 import commons
 import logging
+import threading
 import time
 import unittest
 
 import appier
 
 import budy
+
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
 
 
 class OmniBotTest(unittest.TestCase):
@@ -63,6 +69,645 @@ class OmniBotTest(unittest.TestCase):
         bot.tick()
 
         self.assertEqual(calls, ["sync", "fix", "gc"])
+
+    def test_tick_catalogue(self):
+        api, catalogue = self._build_catalogue()
+        catalogue["media"][101] = [self._create_media(1), self._create_media(2)]
+        bot = self._build_bot(api)
+        exception, _called = self._run(bot, catalogue)
+        product = budy.Product.get(product_id="P2")
+
+        self.assertEqual(exception, None)
+        self.assertEqual(len(product.images), 10)
+        self._verify(catalogue)
+
+        # a new run with nothing changed in Omni creates nothing, the products
+        # being the same ones, while one with everything changed updates them
+        exception, _called = self._run(bot, catalogue)
+
+        self.assertEqual(exception, None)
+        self.assertEqual(budy.Product.get(product_id="P2").id, product.id)
+        self.assertEqual(budy.Media.count(), 10)
+        self._verify(catalogue)
+
+        self._change_catalogue(catalogue, 1)
+        exception, _called = self._run(bot, catalogue)
+
+        self.assertEqual(exception, None)
+        self._verify(catalogue)
+
+    def test_tick_pages(self):
+        api, catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+
+        # every page of the listing is synced, whatever its size, until the
+        # (empty) one after the last merchandise
+        for index, (records, count) in enumerate(((1, 4), (2, 3), (3, 2), (100, 2))):
+            bot.records = records
+            self._change_catalogue(catalogue, index)
+            exception, _called = self._run(bot, catalogue)
+
+            self.assertEqual(exception, None)
+            self.assertEqual(
+                catalogue["requests"].count("list_store_merchandise"), count
+            )
+            self._verify(catalogue)
+
+    def test_tick_failure(self):
+        api, catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+        self._run(bot, catalogue)
+        requests = list(catalogue["requests"])
+
+        # fails each one of the requests of a run in turn, that is only stopped
+        # by the ones of the listing, with no product left locked, the next run
+        # leaving every product as in Omni whatever the request that failed
+        self.app.logger.disabled = True
+        try:
+            for index in self._indexes(len(requests)):
+                self._change_catalogue(catalogue, index)
+                exception, called = self._run(
+                    bot, catalogue, hook=self._fail, index=index
+                )
+                is_stopped = requests[index] == "list_store_merchandise"
+
+                self.assertEqual(called, [index])
+                self.assertEqual(not exception == None, is_stopped)
+                self.assertEqual(self._get_lock("P1") or 0.0, 0.0)
+                self.assertEqual(self._get_lock("P2") or 0.0, 0.0)
+
+                exception, _called = self._run(bot, catalogue)
+
+                self.assertEqual(exception, None)
+                self._verify(catalogue)
+        finally:
+            self.app.logger.disabled = False
+
+    def test_tick_failure_skipped(self):
+        api, catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+        self._run(bot, catalogue)
+
+        # a product whose stock can't be retrieved is the only one skipped, the
+        # remaining ones and its own measurements being synced in the same run
+        self._change_catalogue(catalogue, 1)
+        index = catalogue["requests"].index("list_inventory_lines")
+        self.app.logger.disabled = True
+        try:
+            exception, _called = self._run(
+                bot, catalogue, hook=self._fail, index=index + 3
+            )
+        finally:
+            self.app.logger.disabled = False
+
+        self.assertEqual(exception, None)
+        self.assertEqual(budy.Product.get(product_id="P2").quantity_hand, 5.0)
+        self._verify(catalogue, names=("P1",))
+
+    def test_tick_failure_changed(self):
+        api, catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+        self._run(bot, catalogue)
+        sub_product = catalogue["sub_products"][200]
+
+        # changes the code of a size in Omni before each one of the requests of
+        # a run is failed in turn, the previous size being kept until the new
+        # one is created, that never happens with no stock and prices
+        self.app.logger.disabled = True
+        try:
+            for index in self._indexes(len(catalogue["requests"])):
+                sub_product.update(
+                    company_product_code="P1-%d" % (20 + index), modify_date=index + 2
+                )
+                self._run(bot, catalogue, hook=self._fail, index=index)
+                product = budy.Product.get(product_id="P1")
+
+                self.assertEqual(product.quantity_hand > 0.0, True)
+                self.assertEqual(product.price, 20.0)
+                for measurement in budy.Measurement.find():
+                    self.assertEqual(measurement.quantity_hand, 5.0)
+                    self.assertEqual(measurement.price, 20.0)
+
+                exception, _called = self._run(bot, catalogue)
+
+                self.assertEqual(exception, None)
+                self._verify(catalogue)
+        finally:
+            self.app.logger.disabled = False
+
+    def test_tick_unavailable(self):
+        api, catalogue = self._build_catalogue()
+        for index in range(6):
+            product = dict(
+                catalogue["products"][101],
+                object_id=110 + index,
+                company_product_code="Q%d" % index,
+            )
+            catalogue["products"][110 + index] = product
+            catalogue["store"][110 + index] = dict(catalogue["store"][101])
+        bot = self._build_bot(api)
+        self._run(bot, catalogue)
+
+        # the run is stopped once too many products in a row fail, as Omni is
+        # then unavailable, instead of trying every product of the catalogue
+        failures = budy.bots.omni_bot.FAILURES
+        self.app.logger.disabled = True
+        try:
+            for name in ("list_inventory_lines", "get_product"):
+                failed = []
+                method = api[name]
+
+                def method_failure(*args, **kwargs):
+                    failed.append(name)
+                    self._fail()
+
+                api[name] = method_failure
+                exception, _called = self._run(bot, catalogue)
+                api[name] = method
+
+                self.assertNotEqual(exception, None)
+                self.assertEqual(len(failed), failures)
+
+            # the ones that fail with others in between never stop it, however
+            # many they are, as Omni is available
+            for name in ("list_inventory_lines", "get_product"):
+                failed = []
+                method = api[name]
+
+                def method_alternate(*args, **kwargs):
+                    object_id = (
+                        args[0] if args else int(kwargs["filters[]"][1].split(":")[2])
+                    )
+                    if not object_id % 4 == 0:
+                        failed.append(object_id)
+                        self._fail()
+                    return method(*args, **kwargs)
+
+                api[name] = method_alternate
+                exception, _called = self._run(bot, catalogue)
+                api[name] = method
+
+                self.assertEqual(exception, None)
+                self.assertEqual(len(failed) > failures, True)
+        finally:
+            self.app.logger.disabled = False
+
+        self._change_catalogue(catalogue, 1)
+        exception, _called = self._run(bot, catalogue)
+
+        self.assertEqual(exception, None)
+        self._verify(catalogue)
+
+    def test_tick_interrupted(self):
+        if not budy.Product._is_mongo():
+            self.skipTest("The lock of the syncs needs MongoDB")
+
+        class Killed(BaseException):
+            pass
+
+        def kill():
+            # prevents the locks from being released from now on, as nothing
+            # else runs in a process that is killed
+            budy.Product._unlock_omni = lambda self: None
+            raise Killed()
+
+        api, catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+        self._run(bot, catalogue)
+        count = len(catalogue["requests"])
+        timeout = budy.models.product.OMNI_TIMEOUT
+        _unlock_omni = budy.Product._unlock_omni
+
+        # kills the process in each one of the requests of a run in turn, the
+        # next run skipping the product that was left locked (if any), that is
+        # synced once its lock is stale
+        locked = []
+        for index in range(count):
+            self._change_catalogue(catalogue, index)
+            try:
+                self.assertRaises(
+                    Killed,
+                    lambda: self._run(bot, catalogue, hook=kill, index=index),
+                )
+            finally:
+                budy.Product._unlock_omni = _unlock_omni
+
+            products = budy.Product.find(rules=False)
+            names = [
+                product.product_id
+                for product in products
+                if getattr(product, "omni_lock", None)
+            ]
+            locked.extend(names)
+            free = [name for name in ("P1", "P2") if not name in names]
+            exception, _called = self._run(bot, catalogue)
+
+            self.assertEqual(exception, None)
+            if free:
+                self._verify(catalogue, names=free)
+
+            for product in products:
+                if product.product_id in names:
+                    product._set_fields(omni_lock=time.time() - timeout - 1.0)
+            exception, _called = self._run(bot, catalogue)
+
+            self.assertEqual(exception, None)
+            self._verify(catalogue)
+
+        self.assertEqual(set(locked), set(["P1", "P2"]))
+
+    def test_tick_single(self):
+        api, catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+        bot_single = self._build_bot(api)
+        self._run(bot, catalogue)
+        count = len(catalogue["requests"])
+
+        # syncs the products by hand, right after being changed in Omni, in each
+        # one of the requests of a run in turn, whose older data never replaces
+        # the one of the sync by hand, that is only refused while the run has
+        # the product locked
+        refused = []
+
+        def sync_single():
+            self._change_catalogue(catalogue, index + 100)
+            for name in ("P1", "P2"):
+                product = budy.Product.get(product_id=name)
+                try:
+                    bot_single.sync_product_single(product)
+                except appier.OperationalError as exception:
+                    self.assertEqual(exception.code, 409)
+                    refused.append((name, index))
+
+        for index in self._indexes(count):
+            self._change_catalogue(catalogue, index)
+            exception, called = self._run(bot, catalogue, hook=sync_single, index=index)
+
+            self.assertEqual(exception, None)
+            self.assertEqual(called, [index])
+            names = [name for name in ("P1", "P2") if not (name, index) in refused]
+            self.assertNotEqual(names, [])
+            self._verify(catalogue, names=names)
+
+        # the next run leaves every product as in Omni, including the ones of
+        # the syncs by hand that were refused
+        exception, _called = self._run(bot, catalogue)
+
+        self.assertEqual(exception, None)
+        self._verify(catalogue)
+
+    def test_tick_twice(self):
+        api, catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+        bot_other = self._build_bot(api)
+        self._run(bot, catalogue)
+        count = len(catalogue["requests"])
+
+        # runs a complete cycle of another process in each one of the requests
+        # of a run in turn, none of them being stopped by the other one, with
+        # nothing duplicated and every product as in Omni at the end
+        exceptions = []
+
+        def tick_other():
+            exceptions.append(self._run(bot_other, catalogue)[0])
+
+        for index in self._indexes(count):
+            self._change_catalogue(catalogue, index)
+            exception, called = self._run(bot, catalogue, hook=tick_other, index=index)
+
+            self.assertEqual(exception, None)
+            self.assertEqual(called, [index])
+            self._verify(catalogue)
+
+        self.assertEqual(exceptions, [None] * len(self._indexes(count)))
+
+    def test_tick_order(self):
+        catalogue_api, catalogue = self._build_catalogue()
+        catalogue["media"][101] = [self._create_media(1)]
+        bot = self._build_bot(catalogue_api)
+        self._run(bot, catalogue)
+
+        # an order paid while the images of its product are being retrieved,
+        # after the save of its stock, doesn't have that stock put back
+        product = budy.Product.get(product_id="P2")
+        requests = catalogue["requests"]
+        indexes = [i for i, name in enumerate(requests) if name == "info_media_entity"]
+        exception, called = self._run(
+            bot, catalogue, hook=lambda: self._create_order(product), index=indexes[1]
+        )
+
+        self.assertEqual(exception, None)
+        self.assertEqual(called, [indexes[1]])
+        self.assertEqual(product.reload().quantity_hand, 4.0)
+        self.assertEqual(len(product.reload().images), 5)
+
+    def test_tick_import_order(self):
+        catalogue_api, catalogue = self._build_catalogue()
+        bot = self._build_bot(catalogue_api)
+        self._run(bot, catalogue)
+        count = len(catalogue["requests"])
+
+        # an order paid and imported into Omni in any of the requests of a run,
+        # by the bot of the import scheduler, is imported a single time and
+        # keeps neither the run nor the products from being synced
+        api, payloads, invoices, _slips = self._build_api(threshold="5")
+        api["list_store_merchandise"] = lambda *args, **kwargs: [
+            dict(retail_price=100.0)
+        ]
+        bot_import = budy.OmniBot(owner=self.app, enabled=True, auto_import=True)
+        bot_import.api = api
+        orders = []
+
+        def import_order():
+            orders.append(self._create_order(budy.Product.get(product_id="P2")))
+            bot_import.tick_import()
+
+        appier.conf_s("OMNI_BOT_IMPORT", True)
+        try:
+            for index in range(0, count, 6):
+                self._change_catalogue(catalogue, index)
+                exception, called = self._run(
+                    bot, catalogue, hook=import_order, index=index
+                )
+                bot_import.tick_import()
+                order = orders[-1].reload()
+
+                self.assertEqual(exception, None)
+                self.assertEqual(called, [index])
+                self.assertEqual(order.status, "invoiced")
+                self.assertEqual(order.omni_pending, False)
+                self.assertEqual(len(payloads), len(orders))
+                self.assertEqual(len(invoices), len(orders))
+                self._verify(catalogue, names=("P1",))
+        finally:
+            appier.conf_r("OMNI_BOT_IMPORT")
+
+    def test_tick_sub_products(self):
+        api, catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+        self._run(bot, catalogue)
+        products, sub_products = catalogue["products"], catalogue["sub_products"]
+
+        # a size that is new in Omni is added to its product, and one whose
+        # code changed there replaces the previous one, with no stock counted
+        # twice at the end of the run
+        sub_products[201] = dict(
+            sub_products[200], object_id=201, company_product_code="P1-12"
+        )
+        catalogue["store"][201] = dict(catalogue["store"][200])
+        exception, _called = self._run(bot, catalogue)
+
+        self.assertEqual(exception, None)
+        self._verify(catalogue)
+
+        sub_products[201].update(company_product_code="P1-14", modify_date=2)
+        exception, _called = self._run(bot, catalogue)
+
+        self.assertEqual(exception, None)
+        self._verify(catalogue)
+
+        # one moved to another product leaves the previous one, that stops
+        # having its stock
+        sub_products[201].update(
+            product=products[101], company_product_code="P2-14", modify_date=3
+        )
+        exception, _called = self._run(bot, catalogue)
+
+        self.assertEqual(exception, None)
+        self._verify(catalogue)
+
+    def test_tick_sub_product_first(self):
+        api, catalogue = self._build_catalogue()
+
+        # a size listed before its (new) product creates it, with the product
+        # then being synced with the data of the store in the same run
+        catalogue["store"][90] = catalogue["store"].pop(200)
+        catalogue["sub_products"][90] = dict(
+            catalogue["sub_products"].pop(200), object_id=90
+        )
+        bot = self._build_bot(api)
+        exception, _called = self._run(bot, catalogue)
+
+        self.assertEqual(exception, None)
+        self._verify(catalogue)
+
+    def test_tick_sub_product_skipped(self):
+        api, catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+
+        # a (new) product skipped as its stock can't be retrieved is created by
+        # its size, with the data of the store and not the one out of it
+        index = 1
+        self.app.logger.disabled = True
+        try:
+            exception, called = self._run(bot, catalogue, hook=self._fail, index=index)
+        finally:
+            self.app.logger.disabled = False
+
+        product = budy.Product.get(product_id="P1")
+
+        self.assertEqual(exception, None)
+        self.assertEqual(called, [index])
+        self.assertEqual(product.meta["retail_price"], 20.0)
+        self.assertEqual(product.meta["stocks"][0]["store_name"], "other")
+        self._verify(catalogue)
+
+    def test_tick_changed(self):
+        api, catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+        self._run(bot, catalogue)
+
+        # a product and a size whose codes changed in Omni, no longer being
+        # listed by the store, are kept as they are, instead of being replaced
+        # by ones with no stock and prices, that can only come from the store
+        store = dict(catalogue["store"])
+        catalogue["store"].clear()
+        catalogue["products"][101]["company_product_code"] = "P3"
+        catalogue["sub_products"][200].update(
+            company_product_code="P1-11", modify_date=2
+        )
+        exception, _called = self._run(bot, catalogue)
+        measurement = budy.Measurement.get()
+
+        self.assertEqual(exception, None)
+        self.assertEqual(budy.Product.count(), 2)
+        self.assertEqual(budy.Product.get(product_id="P2").quantity_hand, 5.0)
+        self.assertEqual(budy.Measurement.count(), 1)
+        self.assertEqual(measurement.value, 10)
+        self.assertEqual(measurement.quantity_hand, 5.0)
+        self.assertEqual(measurement.price, 20.0)
+
+        # once the store lists them again both are created with its data
+        catalogue["store"].update(store)
+        exception, _called = self._run(bot, catalogue)
+        product = budy.Product.get(product_id="P3")
+
+        self.assertEqual(exception, None)
+        self.assertEqual(product.quantity_hand, 5.0)
+        self.assertEqual(product.price, 20.0)
+        self._verify_product(catalogue, budy.Product.get(product_id="P1"), 100)
+
+    def test_tick_products(self):
+        api, catalogue = self._build_catalogue()
+        catalogue["media"][101] = [self._create_media(1)]
+        bot = self._build_bot(api)
+        self._run(bot, catalogue)
+
+        # a photo and a discount changed in Omni replace the previous ones
+        product = budy.Product.get(product_id="P2")
+        image_url = product.image_url
+        catalogue["media"][101] = [self._create_media(2)]
+        catalogue["products"][101]["metadata"] = dict(discount=10.0)
+        self._run(bot, catalogue)
+        product = product.reload()
+
+        self.assertEqual(len(product.images), 5)
+        self.assertNotEqual(product.image_url, image_url)
+        self.assertEqual(product.price, 18.0)
+        self.assertEqual(product.price_compare, 20.0)
+
+        # one that is no longer listed by the store is kept with its stock and
+        # prices, its information still being the one of Omni, and one that no
+        # longer exists there is left as it is, none of them stopping the run
+        del catalogue["store"][101]
+        catalogue["products"][101]["name"] = "unlisted"
+        exception, _called = self._run(bot, catalogue)
+        product = product.reload()
+
+        self.assertEqual(exception, None)
+        self.assertEqual(product.short_description, "unlisted")
+        self.assertEqual(product.quantity_hand, 5.0)
+        self.assertEqual(product.price, 18.0)
+
+        del catalogue["products"][101]
+        self.app.logger.disabled = True
+        try:
+            exception, _called = self._run(bot, catalogue)
+        finally:
+            self.app.logger.disabled = False
+
+        self.assertEqual(exception, None)
+        self.assertEqual(product.reload().short_description, "unlisted")
+
+    def test_tick_by_hand(self):
+        api, catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+
+        # the products and the measurements that were created by hand, being
+        # unknown to Omni, are left as they are by the complete cycle
+        product = budy.Product(short_description="local", gender="Male", price=1.0)
+        product.save()
+        for value in range(3):
+            measurement = budy.Measurement(
+                name="size", value=value, quantity_hand=1.0, price=1.0, product=product
+            )
+            measurement.save()
+            product.measurements.append(measurement)
+        product.save()
+        exception, _called = self._run(bot, catalogue)
+        product = product.reload()
+
+        self.assertEqual(exception, None)
+        self.assertEqual(budy.Product.count(), 3)
+        self.assertEqual(budy.Measurement.count(), 4)
+        self.assertEqual(product.short_description, "local")
+        self.assertEqual(product.quantity_hand, 3.0)
+        self.assertEqual(len(product.measurements), 3)
+
+    def test_tick_thread(self):
+        if not budy.Product._is_mongo():
+            self.skipTest("The concurrent use of the data source needs MongoDB")
+
+        api, catalogue = self._build_catalogue()
+        scheduler = self._build_scheduler(api)
+        started, resume = threading.Event(), threading.Event()
+
+        def hook(index):
+            if not started.is_set():
+                started.set()
+                resume.wait(10.0)
+
+        # blocks the run of the scheduler, in its own thread, with the listing
+        # of the store already read, while a product is synced by hand in this
+        # one, whose data is not replaced by the older one of the listing
+        self._run(self._build_bot(api), catalogue)
+        self._change_catalogue(catalogue, 1)
+        del catalogue["requests"][:]
+        catalogue["hook"] = hook
+        scheduler.start()
+        try:
+            self.assertEqual(started.wait(10.0), True)
+
+            catalogue["hook"] = None
+            self._change_catalogue(catalogue, 2)
+            product = budy.Product.get(product_id="P1")
+            self._build_bot(api).sync_product_single(product)
+            resume.set()
+            self._wait(lambda: len(scheduler.ended) == 1)
+
+            self._verify(catalogue, names=("P1",))
+
+            # a run that fails doesn't stop the scheduler, that runs again as
+            # soon as it's awaken (eg: by hand, in the admin)
+            self.app.logger.disabled = True
+            self._change_catalogue(catalogue, 3)
+            catalogue["hook"] = lambda index: self._fail()
+            self._awake(scheduler)
+            catalogue["hook"] = None
+            self._awake(scheduler)
+
+            self._verify(catalogue)
+        finally:
+            self.app.logger.disabled = False
+            resume.set()
+            scheduler.stop()
+            scheduler.join(10.0)
+
+        self.assertEqual(scheduler.is_alive(), False)
+
+    def test_tick_threads(self):
+        if not budy.Product._is_mongo():
+            self.skipTest("The concurrent use of the data source needs MongoDB")
+
+        api, catalogue = self._build_catalogue()
+        self._run(self._build_bot(api), catalogue)
+        problems = []
+
+        def tick():
+            self._build_bot(api).tick()
+
+        def sync_single():
+            product = budy.Product.get(product_id="P1")
+            try:
+                self._build_bot(api).sync_product_single(product)
+            except appier.OperationalError as exception:
+                if not exception.code == 409:
+                    raise
+
+        def run(method):
+            try:
+                for _index in range(3):
+                    method()
+            except Exception as exception:
+                problems.append(exception)
+
+        # runs complete cycles and syncs by hand all at the same time, with no
+        # control of their order, none of them failing (other than the syncs by
+        # hand that are refused), every product being as in Omni at the end
+        for index in range(3):
+            self._change_catalogue(catalogue, index)
+            threads = [
+                threading.Thread(target=run, args=(method,))
+                for method in (tick, tick, sync_single, sync_single)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(20.0)
+
+            self.assertEqual([thread.is_alive() for thread in threads], [False] * 4)
+            self.assertEqual(problems, [])
+            self._verify(catalogue)
 
     def test_tick_import(self):
         calls = []
@@ -350,6 +995,31 @@ class OmniBotTest(unittest.TestCase):
         bot.sync_measurements_db()
 
         self.assertEqual(measurement.reload().weight, 4.0)
+
+        # the pass is stopped once too many measurements in a row fail, as Omni
+        # is then unavailable, instead of trying every one of them
+        product = budy.Product.get(product_id="P1")
+        for index in range(6):
+            measurement = budy.Measurement(
+                name="size", value=20 + index, price=1.0, product=product
+            )
+            measurement.meta = dict(object_id=300 + index)
+            measurement.save()
+
+        failed = []
+
+        def get_sub_product(object_id):
+            failed.append(object_id)
+            self._fail()
+
+        api["get_sub_product"] = get_sub_product
+        self.app.logger.disabled = True
+        try:
+            self.assertRaises(appier.OperationalError, bot.sync_measurements_db)
+        finally:
+            self.app.logger.disabled = False
+
+        self.assertEqual(len(failed), budy.bots.omni_bot.FAILURES)
 
     def test_fix_products_db(self):
         api, _catalogue = self._build_catalogue()
@@ -933,6 +1603,81 @@ class OmniBotTest(unittest.TestCase):
 
         self.assertEqual(len(product.reload().images), 5)
 
+    def test_sync_images(self):
+        if Image == None:
+            self.skipTest("Pillow is not available")
+
+        buffer = appier.legacy.BytesIO()
+        Image.new("RGB", (32, 32), "white").save(buffer, format="png")
+        contents = buffer.getvalue()
+
+        api, catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+        media = [
+            dict(
+                object_id=index,
+                modify_date=1,
+                secret="secret-%d" % index,
+                label="label.png",
+                position=index,
+                dimensions="original",
+            )
+            for index in (1, 2)
+        ]
+        catalogue["media"][101] = media
+        api["get_media_url"] = lambda secret: secret
+
+        urls = []
+
+        def get(url):
+            urls.append(url)
+            return contents
+
+        thumbnail_s = budy.Media.thumbnail_s
+
+        def thumbnail_failure(self, *args, **kwargs):
+            if kwargs["suffix"] == "large":
+                raise appier.OperationalError(message="Problem resizing")
+            return thumbnail_s(self, *args, **kwargs)
+
+        _get = appier.get
+        appier.get = get
+        try:
+            # a failure while an image is being resized is raised, with the
+            # following sync using what was already stored, downloading again
+            # none of the originals and leaving nothing duplicated
+            budy.Media.thumbnail_s = thumbnail_failure
+            try:
+                self.assertRaises(appier.OperationalError, lambda: bot.sync_images(101))
+            finally:
+                budy.Media.thumbnail_s = thumbnail_s
+
+            images = bot.sync_images(101)
+
+            self.assertEqual(urls, ["secret-1", "secret-2"])
+            self.assertEqual(len(images), 10)
+            self.assertEqual(budy.Media.count(), 10)
+            self.assertEqual([image.order for image in images], [1] * 5 + [2] * 5)
+            self.assertEqual(
+                [image.size for image in images[:5]],
+                ["thumbnail", "thumbnail_2x", "large", "large_2x", "original"],
+            )
+            for image, size in zip(images, (260, 540, 540, 1080, 32)):
+                buffer = appier.legacy.BytesIO(image.reload(rules=False).file.data)
+                self.assertEqual(Image.open(buffer).size, (size, size))
+
+            # only an original that changed in Omni is downloaded again
+            media[1]["modify_date"] = 2
+            bot.sync_images(101)
+
+            self.assertEqual(urls, ["secret-1", "secret-2", "secret-2"])
+            self.assertEqual(budy.Media.count(), 15)
+        finally:
+            appier.get = _get
+
+        # one with no images in Omni has nothing to be synced
+        self.assertEqual(bot.sync_images(100), [])
+
     def test_sync_sub_product_safe(self):
         api, catalogue = self._build_catalogue()
         bot = self._build_bot(api)
@@ -1159,9 +1904,43 @@ class OmniBotTest(unittest.TestCase):
         return order
 
     def _build_bot(self, api):
-        bot = budy.OmniBot(owner=self.app, store=1)
+        bot = budy.OmniBot(owner=self.app, enabled=True, store=1)
         bot.api = api
         return bot
+
+    def _build_scheduler(self, api):
+        # builds a scheduler (with a thread of its own) that only runs the bot
+        # of the sync, registering the start and the end of each one of its runs
+        scheduler = budy.Scheduler(self.app)
+        scheduler.omni_bot = self._build_bot(api)
+        scheduler.tracking_bot.enabled = False
+        scheduler.pickup_bot.enabled = False
+        scheduler.started, scheduler.ended = [], []
+        tick = scheduler.tick
+
+        def _tick():
+            scheduler.started.append(time.time())
+            try:
+                tick()
+            finally:
+                scheduler.ended.append(time.time())
+
+        scheduler.tick = _tick
+        return scheduler
+
+    def _awake(self, scheduler):
+        # awakes the scheduler until another run starts, as the request to awake
+        # it is lost while it's not idle, and waits for the end of that run
+        count = len(scheduler.started) + 1
+        self._wait(lambda: scheduler.awake() or len(scheduler.started) >= count)
+        self._wait(lambda: len(scheduler.ended) >= count)
+
+    def _wait(self, condition):
+        # waits for the condition to be met, failing in case it takes too long
+        limit = time.time() + 10.0
+        while not condition():
+            self.assertEqual(time.time() < limit, True)
+            time.sleep(0.001)
 
     def _build_catalogue(self):
         # builds a product with a sub product (its size) and another one with
@@ -1197,6 +1976,8 @@ class OmniBotTest(unittest.TestCase):
             ),
             media=dict(),
             calls=[],
+            requests=[],
+            hook=None,
         )
 
         def get_entity(name, object_id):
@@ -1214,7 +1995,9 @@ class OmniBotTest(unittest.TestCase):
             ]
             return int(filters[0][2]) if filters else None
 
-        def list_store_merchandise(store_id=None, start_record=0, **kwargs):
+        def list_store_merchandise(
+            store_id=None, start_record=0, number_records=100, **kwargs
+        ):
             object_id = get_object_id(kwargs)
             if object_id:
                 catalogue["calls"].append(object_id)
@@ -1225,7 +2008,7 @@ class OmniBotTest(unittest.TestCase):
                 for _object_id in sorted(catalogue["store"])
                 if object_id in (None, _object_id)
             ]
-            return merchandise[start_record:]
+            return merchandise[start_record : start_record + number_records]
 
         def list_inventory_lines(store_id=None, **kwargs):
             is_store = "functional_unit:equals:1" in kwargs["filters[]"]
@@ -1242,7 +2025,20 @@ class OmniBotTest(unittest.TestCase):
                 )
             ]
 
-        api = appier.MockObject(
+        def register(name, method):
+            # runs the hook of the catalogue (if any) in every request, once its
+            # result is ready, so that it's able to fail the request or to run
+            # something else before its (then older) result is received
+            def _method(*args, **kwargs):
+                result = method(*args, **kwargs)
+                catalogue["requests"].append(name)
+                if catalogue["hook"]:
+                    catalogue["hook"](len(catalogue["requests"]) - 1)
+                return result
+
+            return _method
+
+        methods = dict(
             get_product=lambda object_id: get_entity("products", object_id),
             get_sub_product=lambda object_id: get_entity("sub_products", object_id),
             list_store_merchandise=list_store_merchandise,
@@ -1251,7 +2047,96 @@ class OmniBotTest(unittest.TestCase):
                 object_id, []
             ),
         )
+        api = appier.MockObject(
+            **dict((name, register(name, method)) for name, method in methods.items())
+        )
         return api, catalogue
+
+    def _change_catalogue(self, catalogue, index):
+        # changes every product of the catalogue, with values that are not the
+        # ones of any other index, so that the ones of each change are known
+        for product in catalogue["products"].values():
+            product["name"] = "product %d" % index
+        for merchandise in catalogue["store"].values():
+            merchandise.update(
+                stock_on_hand=10.0 + index, retail_price=20.0 + index, price=16.0
+            )
+
+    def _run(self, bot, catalogue, hook=None, index=None):
+        # runs a complete cycle of the bot, with the hook only called in the
+        # request with the provided index (the first one being zero), returning
+        # the exception that stopped it (if any) and if the hook was called
+        called = []
+
+        def _hook(_index):
+            if not _index == index:
+                return
+            called.append(_index)
+            catalogue["hook"] = None
+            hook()
+
+        del catalogue["requests"][:]
+        catalogue["hook"] = _hook if hook else None
+        try:
+            bot.tick()
+        except Exception as exception:
+            return exception, called
+        finally:
+            catalogue["hook"] = None
+        return None, called
+
+    def _indexes(self, count):
+        # retrieves the indexes of the requests of a run to be tested, every
+        # one of them with MongoDB and only some with any other engine (eg:
+        # TinyDB, that stores the complete data in every save), as much slower
+        return range(count) if budy.Product._is_mongo() else range(0, count, 4)
+
+    def _verify(self, catalogue, names=None):
+        # verifies that the products in the data source are the ones of the
+        # catalogue, with none of them duplicated, missing or left locked, the
+        # stock of a product with sub products being the sum of theirs
+        products = dict(
+            (product.product_id, product) for product in budy.Product.find()
+        )
+
+        self.assertEqual(budy.Product.count(), len(catalogue["products"]))
+        self.assertEqual(budy.Measurement.count(), len(catalogue["sub_products"]))
+
+        for object_id, entity in catalogue["products"].items():
+            code = entity["company_product_code"]
+            if names and not code in names:
+                continue
+            self._verify_product(catalogue, products[code], object_id)
+
+    def _verify_product(self, catalogue, product, object_id):
+        store = catalogue["store"]
+        sub_products = dict(
+            (int(sub_product["company_product_code"].split("-")[1]), _object_id)
+            for _object_id, sub_product in catalogue["sub_products"].items()
+            if sub_product["product"]["company_product_code"] == product.product_id
+        )
+        measurements = dict(
+            (measurement.value, measurement) for measurement in product.measurements
+        )
+        stocks = [
+            store[_object_id]["stock_on_hand"]
+            for _object_id in sub_products.values() or [object_id]
+        ]
+        name = catalogue["products"][object_id]["name"]
+
+        self.assertEqual(product.short_description, name)
+        self.assertEqual(product.quantity_hand, sum(stocks))
+        self.assertEqual(product.price, store[object_id]["retail_price"])
+        self.assertEqual(self._get_lock(product.product_id) or 0.0, 0.0)
+        self.assertEqual(len(product.measurements), len(sub_products))
+        self.assertEqual(set(measurements), set(sub_products))
+        for value, _object_id in sub_products.items():
+            measurement = measurements[value]
+
+            self.assertEqual(
+                measurement.quantity_hand, store[_object_id]["stock_on_hand"]
+            )
+            self.assertEqual(measurement.price, store[_object_id]["retail_price"])
 
     def _race(self, bot, name, product_id):
         # syncs the product by hand, with newer data, while the next request of
