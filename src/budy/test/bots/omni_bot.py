@@ -556,7 +556,7 @@ class OmniBotTest(unittest.TestCase):
             product = budy.Product.get(product_id="P1")
             self._build_bot(api).sync_product_single(product)
             resume.set()
-            self.assertEqual(scheduler.runs.acquire(timeout=10.0), True)
+            self._wait(lambda: len(scheduler.ended) == 1)
 
             self._verify(catalogue, names=("P1",))
 
@@ -1823,31 +1823,37 @@ class OmniBotTest(unittest.TestCase):
 
     def _build_scheduler(self, api):
         # builds a scheduler (with a thread of its own) that only runs the bot
-        # of the sync, registering the end of each one of its runs
+        # of the sync, registering the start and the end of each one of its runs
         scheduler = budy.Scheduler(self.app)
         scheduler.omni_bot = self._build_bot(api)
         scheduler.tracking_bot.enabled = False
         scheduler.pickup_bot.enabled = False
-        scheduler.runs = threading.Semaphore(0)
+        scheduler.started, scheduler.ended = [], []
         tick = scheduler.tick
 
         def _tick():
+            scheduler.started.append(time.time())
             try:
                 tick()
             finally:
-                scheduler.runs.release()
+                scheduler.ended.append(time.time())
 
         scheduler.tick = _tick
         return scheduler
 
     def _awake(self, scheduler):
-        # awakes the scheduler for another run, once it's idle, as the request
-        # to awake it is lost otherwise, and waits for the end of that run
+        # awakes the scheduler until another run starts, as the request to awake
+        # it is lost while it's not idle, and waits for the end of that run
+        count = len(scheduler.started) + 1
+        self._wait(lambda: scheduler.awake() or len(scheduler.started) >= count)
+        self._wait(lambda: len(scheduler.ended) >= count)
+
+    def _wait(self, condition):
+        # waits for the condition to be met, failing in case it takes too long
         limit = time.time() + 10.0
-        while not scheduler._condition._waiters and time.time() < limit:
+        while not condition():
+            self.assertEqual(time.time() < limit, True)
             time.sleep(0.001)
-        scheduler.awake()
-        self.assertEqual(scheduler.runs.acquire(timeout=10.0), True)
 
     def _build_catalogue(self):
         # builds a product with a sub product (its size) and another one with
