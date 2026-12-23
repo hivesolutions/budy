@@ -29,6 +29,7 @@ __license__ = "Apache License, Version 2.0"
 """ The license for the module """
 
 import logging
+import time
 import unittest
 
 import appier
@@ -44,6 +45,15 @@ class ProductTest(unittest.TestCase):
         self.app.unload()
         adapter = appier.get_adapter()
         adapter.drop_db()
+
+    def test_create_names(self):
+        # the fields that control the sync from Omni are not part of the forms
+        # of the admin, that would set them to the values of when it was opened
+        for names in (budy.Product.create_names(), budy.Product.update_names()):
+            self.assertEqual("short_description" in names, True)
+            self.assertEqual("omni_lock" in names, False)
+            self.assertEqual("omni_sync" in names, False)
+            self.assertEqual("omni_sync_measurements" in names, False)
 
     def test_add_remove_images(self):
         file = appier.typesf.ImageFile(dict(name="name", data="data", mime="mime"))
@@ -223,6 +233,80 @@ class ProductTest(unittest.TestCase):
         self.assertEqual(len(product.collections), 1)
         self.assertEqual(product.collections[0].id, collection.id)
 
+    def test_sync_omni_s(self):
+        product = budy.Product(
+            short_description="product",
+            product_id="P1",
+            gender="Male",
+            price=10.0,
+            quantity_hand=10.0,
+        )
+        product.meta = dict(object_id=100)
+        product.save()
+
+        calls = []
+
+        def get_product(object_id):
+            calls.append(object_id)
+            return dict(
+                _class="Product",
+                object_id=100,
+                modify_date=1,
+                company_product_code="P1",
+                upc="P1",
+                ean=None,
+                weight=None,
+                metadata=dict(),
+                name="changed",
+                description="description",
+                stock_on_hand=0.0,
+                retail_price=0.0,
+                price=0.0,
+            )
+
+        self.app.omni_api = appier.MockObject(
+            get_product=get_product,
+            info_media_entity=lambda object_id, dimensions=None: [],
+        )
+
+        # the operation is available in the admin, with the sync of the sizes
+        # as an option (set by default), and uses the client of the application
+        operation = budy.Product.operation("sync_omni_s")
+
+        self.assertEqual(operation["name"], "Sync Omni")
+        self.assertEqual(operation["level"], 2)
+        self.assertEqual(
+            operation["parameters"], (("Sizes", "measurements", bool, True),)
+        )
+
+        # with no store set the stock and the prices are kept
+        product.sync_omni_s()
+        product = product.reload()
+
+        self.assertEqual(calls, [100])
+        self.assertEqual(product.short_description, "changed")
+        self.assertEqual(product.quantity_hand, 10.0)
+        self.assertEqual(product.price, 10.0)
+
+        # the fields that control the sync are private, so that they are not
+        # part of the product returned by the API
+        product = budy.Product.get(id=product.id, map=True)
+
+        self.assertEqual("omni_lock" in product, False)
+        self.assertEqual("omni_sync" in product, False)
+
+        # neither are they set from the data of a request, that would be able
+        # to keep the product out of the sync of the catalogue
+        product = budy.Product.new(
+            dict(short_description="product", omni_lock=1.0, omni_sync=1.0),
+            build=False,
+            fill=False,
+        )
+
+        self.assertEqual(product.short_description, "product")
+        self.assertEqual("omni_lock" in product.model, False)
+        self.assertEqual("omni_sync" in product.model, False)
+
     def test_discount(self):
         product = budy.Product(
             short_description="product", gender="Male", price=10.0, quantity_hand=None
@@ -256,3 +340,33 @@ class ProductTest(unittest.TestCase):
         self.assertEqual(product.discount, 10.0)
         self.assertEqual(product.discount_percent, 50.0)
         self.assertEqual(product.is_discounted, True)
+
+    def test_lock_omni(self):
+        if not budy.Product._is_mongo():
+            self.skipTest("The lock of the syncs needs MongoDB")
+
+        # a product stored before the lock existed (with no value for it) is
+        # locked, a second lock of it being refused until it's released
+        product = budy.Product(short_description="product", gender="Male", price=10.0)
+        product.save()
+        store = product._get_store()
+        store.update({"_id": product._id}, {"$unset": dict(omni_lock=1)})
+        product = product.reload()
+        other = product.reload()
+        product._lock_omni()
+
+        self.assertRaises(appier.OperationalError, other._lock_omni)
+
+        product._unlock_omni()
+        other._lock_omni()
+
+        self.assertRaises(appier.OperationalError, product._lock_omni)
+
+        # a stale lock (eg: as the process that held it was killed) is taken
+        # by another sync, and is not released by the one that lost it
+        timeout = budy.models.product.OMNI_TIMEOUT
+        other._set_fields(omni_lock=time.time() - timeout - 1.0)
+        product._lock_omni()
+        other._unlock_omni()
+
+        self.assertRaises(appier.OperationalError, other._lock_omni)
