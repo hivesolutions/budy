@@ -52,10 +52,28 @@ class SchedulerTest(unittest.TestCase):
         scheduler.omni_bot.tick = lambda: calls.append("omni")
         scheduler.omni_bot.tick_import = lambda: calls.append("import")
         scheduler.tracking_bot.tick = lambda: calls.append("tracking")
+        scheduler.pickup_bot.tick = lambda: calls.append("pickup")
         scheduler.review_bot.tick = lambda: calls.append("review")
         scheduler.tick()
 
-        self.assertEqual(calls, ["omni", "tracking", "review"])
+        self.assertEqual(calls, ["omni", "tracking", "pickup", "review"])
+
+    def test_tick_failure(self):
+        calls = []
+
+        def tick_failure():
+            raise appier.OperationalError(message="Omni is unavailable")
+
+        # a bot that fails (eg: with Omni unreachable) doesn't keep the
+        # following ones from ticking
+        scheduler = budy.Scheduler(self.app)
+        scheduler.omni_bot.tick = tick_failure
+        scheduler.tracking_bot.tick = lambda: calls.append("tracking")
+        scheduler.pickup_bot.tick = lambda: calls.append("pickup")
+        scheduler.review_bot.tick = lambda: calls.append("review")
+        scheduler.tick()
+
+        self.assertEqual(calls, ["tracking", "pickup", "review"])
 
 
 class ImportSchedulerTest(unittest.TestCase):

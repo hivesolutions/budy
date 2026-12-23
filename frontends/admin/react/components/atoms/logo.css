@@ -1,0 +1,17 @@
+.logo {
+    display: inline-flex;
+    flex: none;
+    align-items: baseline;
+    gap: 1px;
+    font-family: var(--font-family);
+    font-weight: 700;
+    line-height: 1;
+    letter-spacing: -0.02em;
+}
+
+.logo-dot {
+    width: 0.35em;
+    height: 0.35em;
+    border-radius: 2px;
+    background-color: var(--color-brand-mint);
+}

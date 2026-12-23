@@ -34,6 +34,7 @@ Code coverage of at least 75% of the code base should be considered a priority.
 | **BUDY_JOIN_SHIPPING**     | `bool` | If both the order and/or bag static shipping value and the order and/or bag dynamic shipping value should be summed to calculate the total shipping cost or if instead only the largest of both should be used (defaults to `True`).                                                                                                                                                                                                                                                    |
 | **BUDY_TAXES**             | `str`  | String with the definition of the lambda function to be called for calculus of the taxes for a bundle (bag or order) the arguments provided are the sub total, taxes, quantity and bundle and the return value should be a valid float value for the total taxes (defaults to `None`).                                                                                                                                                                                                  |
 | **BUDY_JOIN_TAXES**        | `bool` | If both the order and/or bag line taxes (static) and the dynamic order and/or bag taxes should be summed to calculate the total taxes or if instead only the largest of both should be used (defaults to `True`).                                                                                                                                                                                                                                                                       |
+| **STORE_LOGO**             | `str`  | The URL of the logo of the store (eg: the one of its brand), a PNG or JPEG image, printed in black at the top of the tags of the pickups, unless `PICKUP_TAG_LOGO` sets another one for them (defaults to `None`).                                                                                                                                                                                                                                                                      |
 | **SENTRY_DSN**             | `str`  | The DSN of the Sentry project that receives the errors, traces and logs of Budy, the other `SENTRY_*` settings are described in the Appier Extras configuration (defaults to `None`).                                                                                                                                                                                                                                                                                                   |
 
 ### Payments
@@ -47,13 +48,14 @@ Code coverage of at least 75% of the code base should be considered a priority.
 | **BUDY_3D_ENSURE**         | `bool`  | If the [3-D Secure](https://en.wikipedia.org/wiki/3-D_Secure) mode is enabled, forces all the credit card operations to be performed using the 3-D Secure approach (defaults to `False`).                                                                              |
 | **BUDY_MB_WARNING**        | `float` | The amount of time (in seconds) until a Multibanco reference warning is sent (defaults to `172800`).                                                                                                                                                                   |
 | **BUDY_MB_CANCEL**         | `float` | The amount of time (in seconds) until a Multibanco reference is canceled due to lack of payment (defaults to `259200`).                                                                                                                                                |
+| **EASYPAY_CODE**           | `str`   | If provided offers a way to ensure shared code authentication in Easypay notification calls, using the code set in the Easypay backoffice (defaults to `None`).                                                                                                        |
 
 ### Headless
 
-| Name                  | Type  | Description                                                                                                                                                                                                     |
-| --------------------- | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **BUDY_HEADLESS_URL** | `str` | The base URL of the Headless service used to render the inventory report into a PDF document (defaults to `https://headless.bemisc.com`).                                                                       |
-| **BUDY_HEADLESS_KEY** | `str` | The shared key used to authenticate with the Headless service when requesting the PDF rendering of the inventory report, required for the `/api/orders/inventory.pdf` endpoint to operate (defaults to `None`). |
+| Name                  | Type  | Description                                                                                                                                                                                                                                                                     |
+| --------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **BUDY_HEADLESS_URL** | `str` | The base URL of the Headless service used to render the inventory report and the tags of the pickups into PDF documents (defaults to `https://headless.bemisc.com`).                                                                                                            |
+| **BUDY_HEADLESS_KEY** | `str` | The shared key used to authenticate with the Headless service when requesting the PDF rendering of the inventory report and of the tags of the pickups, required for the `/api/orders/inventory.pdf` and `/api/pickups/<id>/tag.pdf` endpoints to operate (defaults to `None`). |
 
 ### Omni Bot
 
@@ -83,6 +85,28 @@ Code coverage of at least 75% of the code base should be considered a priority.
 | **REVIEW_BOT_DAYS**    | `int`  | The number of days after the receipt of an order to ask for an opinion on it (defaults to `5`).                                                               |
 | **REVIEW_BOT_WINDOW**  | `int`  | The window (in seconds) to look back in terms of received orders, after the days to ask for an opinion (defaults to `1209600`).                               |
 
+### Pickups
+
+| Name                        | Type    | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| --------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **PICKUP_ENABLED**          | `bool`  | If the store pickups of the orders paid from then on should be run by Budy, creating the pickup of every paid order with a store and sourcing its items from the stock of the stores, each store being mapped to its Omni store by the `omni_id` of its meta (a number), a pickup that fails to be created (eg: with an invalid `omni_id`) not failing the payment, to be created by hand (Create Pickup) once fixed (defaults to `False`).                               |
+| **PICKUP_BOT_ENABLED**      | `bool`  | If the Pickup bot should be enabled at startup, sending the reminders of the pickups ready at the stores (as the `pickup.reminder` and `pickup.last_call` events, delivered to the customers by the notifications set for them) and expiring the ones not collected in time.                                                                                                                                                                                              |
+| **PICKUP_FULFILMENT_STORE** | `int`   | The ID of the Store that dispatches the items of a pickup whose store doesn't hold them all, in case it holds them, the (enabled) store with the most stock of them dispatching them otherwise, and a pickup whose items no single store holds waiting for its source to be assigned by hand (Assign Source), the stock of the store into which the sales are imported (`OMNI_BOT_STORE`) being the stock on hand of the products (defaults to `None`).                   |
+| **PICKUP_TRANSFER**         | `bool`  | If the dispatch of a pickup creates an Omni transfer of its items from the source store to the pickup store (with its transport slip and ATCUD on the tag), for when the sale of the order is made later in the pickup store, instead of the items being just carried to it, as the sale of the order imported into Omni (with `OMNI_BOT_IMPORT`, or by hand) already takes their stock, a pickup being made ready only once its order is imported (defaults to `False`). |
+| **PICKUP_WINDOW_DAYS**      | `float` | The number of days a pickup ready at the store waits to be collected before it expires, its order being canceled, to be refunded by hand, and its items returned to the source store by an Omni transfer (with `PICKUP_TRANSFER`), or by hand otherwise (defaults to `10`).                                                                                                                                                                                               |
+| **PICKUP_REMINDER_DAYS**    | `list`  | The number of days after which the reminder and then the last call of a pickup ready at the store are sent, separated by `;` (defaults to `3;8`).                                                                                                                                                                                                                                                                                                                         |
+| **PICKUP_TAG_LOGO**         | `str`   | The URL of the logo printed at the top of the tags of the pickups, a PNG or JPEG image (printed in black), the logo of the store (`STORE_LOGO`) being printed when not set (defaults to `None`).                                                                                                                                                                                                                                                                          |
+| **PICKUP_TAG_LOCALE**       | `str`   | The language of the texts of the tags of the pickups (eg: `pt_pt` for Portuguese), the names of the stores, of the items and of the customers being printed as they are (defaults to `en_us`).                                                                                                                                                                                                                                                                            |
+
+Each store is mapped through its meta: `omni_id` (the object ID of its Omni store, used to source and transfer the items of the pickups), `print_node` (the Colony Print node that prints the tags of the parcels it packs), `print_printer` (the printer of the node, its default one when not set) and `code` (the short code of the store, eg: `NSH`, printed big on the tags of the parcels it receives, the number at the start of its name, eg: `09` for `09-NorteShopping`, being printed when not set). An admin account with a `store` in its meta (the ID of a store) is a shop account, that only sees and works the pickups of its store, the ones it hosts and the ones it sends, through a role with only the `admin` token, as an account with every permission (eg: of the admin type) still reaches the pickups of every store through the models of the admin.
+
+### Printing
+
+| Name               | Type  | Description                                                                                                                                                          |
+| ------------------ | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **PRINT_BASE_URL** | `str` | The base URL of the Colony Print service that prints the tags of the pickups straight to the label printers of the stores (defaults to `https://print.bemisc.com/`). |
+| **PRINT_KEY**      | `str` | The secret key used to authenticate with the Colony Print service, required to print the tags of the pickups through it (defaults to `None`).                        |
+
 ### Seeplus
 
 | Name                      | Type  | Description                                                                                   |
@@ -90,6 +114,32 @@ Code coverage of at least 75% of the code base should be considered a priority.
 | **SEEPLUS_ORIGIN**        | `str` | The origin token to be used in Seeplus integration (defaults to: `63971c5c62bd0a62b956b4f3`). |
 | **SEEPLUS_KEY**           | `str` | If provided offers a way to ensure shared key authentication in Seeplus Webhook update calls. |
 | **SEEPLUS_FULFILMENT_ID** | `int` | The ID of the Store that will be used for the fulfilment of the orders.                       |
+
+Seeplus and the store pickups run by Budy may be used side by side, as an order is run by one of them only: an order with a pickup in Budy is not imported into Seeplus, and an order imported into Seeplus is given no pickup.
+
+## Admin UI
+
+A React-based admin interface is available under `frontends/admin/` for running the store day to day, starting with the orders that need action and their pages, and the store pickups run by Budy. It's built with the components of the [Colony Print](https://github.com/hivesolutions/colony-print) admin.
+
+```bash
+cd frontends/admin
+npm install
+npm run build
+```
+
+The built assets are output to `src/budy/static/admin-ui/` and served at `/admin-ui` when the server is running, next to the current admin and signing in with its administrator accounts. The Docker image builds them on its own, as does the release of the package to PyPI.
+
+The counts of its lists come from `GET /api/orders/count`, which takes the same filters as the lists of the admin API (e.g. `find_d=status:equals:paid`), and the figures of its home from `GET /api/orders/figures`, which sums the orders paid in a period of a month at most (`start` and `end`, in seconds) that were not canceled nor returned, with their sales per currency. Both require an administrator and apply the views of the roles of the account, as the lists do.
+
+The store pickups are served by `/api/pickups`, as a board of the stages that need work and a list per stage, with the page of each pickup, its actions (from the dispatch to the hand-over by code) and the printing of its tag through Colony Print, or as a PDF when the shop has no label printer. A shop account (an administrator with a `store` in its meta) only sees and works the pickups of its shop. The barcodes of the tags, of the orders and of the transport slips are read by the scanners anywhere in the pages of the pickups, with no field to be focused, opening their pickup and receiving the parcels that arrive at the shop, the one of the account or the one that the back office is viewing as.
+
+Its unit tests (under `frontends/admin/react/test/`) run with [Vitest](https://vitest.dev/), with their coverage measured by its `--coverage` option. They require Node.js 22.22 (or 24.15) and newer, as Vitest and jsdom do, and run on every push in the `Admin Workflow`.
+
+```bash
+cd frontends/admin
+npm test
+npm test -- --coverage
+```
 
 ## License
 

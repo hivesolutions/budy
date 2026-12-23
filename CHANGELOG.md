@@ -9,17 +9,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+* Store pickups run by budy, sourcing the items from the stock of the shops, with optional Omni transfers, printable tags with barcodes, scanning on arrival, hand-over by code, reminders and expiry - [#57](https://github.com/hivesolutions/budy/issues/57)
+* Store pickups in the admin, with a board of their stages, a tracking page per pickup, barcode scanning, tags printed straight to the label printers of the shops and shop accounts limited to their own pickups - [#59](https://github.com/hivesolutions/budy/issues/59)
+* Store pickup tags for 4 x 6 in labels, with Data Matrix codes, the logo of the brand, handling hints and a Portuguese version - [#59](https://github.com/hivesolutions/budy/issues/59)
 * Order created event, notified once when the order is placed, before the one of its payment - [#292](https://github.com/hivesolutions/ustore-neo/issues/292)
 * Ready status of the orders picked up in a store, marked from the back office and notified once - [#292](https://github.com/hivesolutions/ustore-neo/issues/292)
 * Review bot asking for an opinion on the orders some days after they are received, once per order - [#292](https://github.com/hivesolutions/ustore-neo/issues/292)
 
 ### Changed
 
-*
+* Tests organized in the same directory structure as the code they cover
+* Python 3.15 in the continuous integration pipeline
+* Releases built on Python 3.15
+* Titles in the steps of the CI workflows
 
 ### Fixed
 
 *
+
+## [0.20.1] - 2026-12-17
+
+### Fixed
+
+* Names with letters such as ø, è, ñ or ß creating slugs with encoded characters instead of plain letters, through Appier 1.47.4 - [#294](https://github.com/hivesolutions/ustore-neo/issues/294)
+
+## [0.20.0] - 2026-12-16
+
+### Added
+
+* Optional shared code to authenticate the Easypay payment notifications
+
+### Fixed
+
+* Easypay payment notifications marking an order as paid without Easypay confirming the payment, through Easypay API 0.3.12
+* Malformed Easypay payment notifications failing with a server error, through Easypay API 0.3.12
+
+## [0.19.0] - 2026-12-15
+
+### Added
+
+* New admin with the sales of the last day, the orders that need action, the products low on stock, the orders list with its tabs and search, and the order page - [#55](https://github.com/hivesolutions/budy/issues/55)
+* Order counts and daily sales figures for the administrators, through the API - [#55](https://github.com/hivesolutions/budy/issues/55)
+
+### Changed
+
+* Faster counts of the paid orders not yet in Omni, as shown in the new admin
 
 ## [0.18.5] - 2026-12-09
 

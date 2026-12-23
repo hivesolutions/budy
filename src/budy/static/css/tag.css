@@ -1,0 +1,338 @@
+@charset "utf-8";
+
+@font-face {
+    font-family: "Montserrat";
+    font-weight: 700;
+    src: url("../fonts/montserrat-bold.ttf") format("truetype");
+}
+
+@font-face {
+    font-family: "Liberation Mono";
+    font-weight: 400;
+    src: url("../fonts/liberation-mono-regular.ttf") format("truetype");
+}
+
+@font-face {
+    font-family: "Liberation Mono";
+    font-weight: 700;
+    src: url("../fonts/liberation-mono-bold.ttf") format("truetype");
+}
+
+* {
+    box-sizing: border-box;
+    -o-box-sizing: border-box;
+    -ms-box-sizing: border-box;
+    -moz-box-sizing: border-box;
+    -khtml-box-sizing: border-box;
+    -webkit-box-sizing: border-box;
+    margin: 0px 0px 0px 0px;
+    padding: 0px 0px 0px 0px;
+}
+
+body {
+    background: #ffffff;
+    color: #000000;
+    font-family: Arial, "Liberation Sans", Arimo, Helvetica, sans-serif;
+    font-size: 5.83pt;
+    line-height: 1.3;
+}
+
+/*
+ * the tag is laid out as its XMPL document (printed by Colony Print), from
+ * the same positions, the sizes of its texts being the ones of the document
+ * over 1.2 and their tops moved by the ascent of their font, so that their
+ * baselines are where Colony Print draws them
+ */
+
+.tag {
+    height: 152.4mm;
+    overflow: hidden;
+    page-break-after: always;
+    position: relative;
+    width: 101.6mm;
+}
+
+.tag-text {
+    overflow: hidden;
+    position: absolute;
+    text-overflow: ellipsis;
+    white-space: pre;
+}
+
+/*
+ * the logo is printed in black, as in the XMPL document, every pixel that
+ * is not (nearly) white turning black, so that the logos of light colors
+ * are printed whole by the thermal printers (that print black only)
+ */
+
+.tag-logo {
+    filter: grayscale(1) brightness(0.64) contrast(100);
+    height: 4.2mm;
+    left: 4mm;
+    position: absolute;
+    top: 4mm;
+}
+
+.tag-budy {
+    font-family: "Montserrat", sans-serif;
+    font-size: 8pt;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    line-height: 1;
+    position: absolute;
+    right: 4mm;
+    top: 4.46mm;
+}
+
+.tag-budy-dot {
+    background: #000000;
+    display: inline-block;
+    height: 0.75mm;
+    margin-left: 0.3mm;
+    width: 0.75mm;
+}
+
+.tag-kind {
+    font-weight: 700;
+    left: 4mm;
+    letter-spacing: 0.278em;
+    top: 10.4mm;
+    width: 93.6mm;
+}
+
+.tag-code {
+    font-family: "Montserrat", sans-serif;
+    font-size: 73.33pt;
+    font-weight: 700;
+    left: 2mm;
+    text-align: center;
+    top: 13.58mm;
+    width: 97.6mm;
+}
+
+.tag-code-short {
+    font-size: 83.33pt;
+    top: 13.55mm;
+}
+
+.tag-store {
+    font-size: 9.17pt;
+    font-weight: 700;
+    left: 4mm;
+    text-align: center;
+    top: 47.3mm;
+    width: 93.6mm;
+}
+
+.tag-route-code {
+    font-family: "Montserrat", sans-serif;
+    font-size: 14.17pt;
+    font-weight: 700;
+    left: 4mm;
+    top: 53.36mm;
+    width: 30mm;
+}
+
+.tag-route-name {
+    font-weight: 700;
+    left: 4mm;
+    top: 60.1mm;
+    width: 44mm;
+}
+
+.tag-route-to {
+    left: auto;
+    right: 4mm;
+    text-align: right;
+}
+
+.tag-arrow {
+    height: 3.38mm;
+    left: 30.5mm;
+    position: absolute;
+    top: 55.4mm;
+    width: 40.6mm;
+}
+
+.tag-hold-icon {
+    height: 7.2mm;
+    left: 4mm;
+    position: absolute;
+    top: 53.8mm;
+    width: 7.2mm;
+}
+
+.tag-hold {
+    font-size: 8.33pt;
+    font-weight: 700;
+    left: 13mm;
+    top: 54mm;
+    width: 84.6mm;
+}
+
+.tag-hold-store {
+    font-weight: 700;
+    left: 13mm;
+    top: 58.9mm;
+    width: 84.6mm;
+}
+
+.tag-rule {
+    background: #000000;
+    height: 0.35mm;
+    left: 4mm;
+    position: absolute;
+    width: 93.6mm;
+}
+
+.tag-rule-order {
+    top: 64.9mm;
+}
+
+.tag-rule-contents {
+    top: 96.9mm;
+}
+
+.tag-order-code {
+    left: 4mm;
+    position: absolute;
+    top: 67.4mm;
+}
+
+.tag-order-code svg,
+.tag-slip-code svg,
+.tag-item-code svg {
+    display: block;
+    height: 100%;
+    width: 100%;
+}
+
+.tag-reference {
+    font-family: "Liberation Mono", monospace;
+    font-size: 12.5pt;
+    font-weight: 700;
+    right: 4mm;
+    top: 67.57mm;
+}
+
+.tag-customer {
+    font-size: 9.17pt;
+    font-weight: 700;
+    right: 4mm;
+    top: 73.9mm;
+}
+
+.tag-travel {
+    font-family: "Liberation Mono", monospace;
+    font-size: 5pt;
+    right: 4mm;
+    top: 79.15mm;
+}
+
+.tag-slip .tag-reference,
+.tag-slip .tag-customer,
+.tag-slip .tag-travel {
+    right: 20.7mm;
+}
+
+.tag-slip-code {
+    position: absolute;
+    right: 4mm;
+    top: 66.75mm;
+}
+
+.tag-collect {
+    font-size: 5pt;
+    font-weight: 700;
+    left: 4mm;
+    top: 87mm;
+    width: 30mm;
+}
+
+.tag-date {
+    height: 6.4mm;
+    left: 4mm;
+    position: absolute;
+    top: 89.8mm;
+    width: 26mm;
+}
+
+.tag-hints {
+    display: flex;
+    left: 36.6mm;
+    list-style: none;
+    position: absolute;
+    top: 87mm;
+    width: 61mm;
+}
+
+.tag-hint {
+    flex: 1 1 0px;
+    text-align: center;
+}
+
+.tag-hint-icon {
+    display: block;
+    height: 5mm;
+    margin: 0mm auto 0.7mm auto;
+    width: 5mm;
+}
+
+.tag-hint-name {
+    display: block;
+    font-size: 4.17pt;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.tag-contents {
+    font-weight: 700;
+    left: 4mm;
+    top: 98.6mm;
+    width: 60mm;
+}
+
+.tag-items {
+    display: grid;
+    grid-auto-rows: 7.72mm;
+    grid-column-gap: 2mm;
+    grid-template-columns: 45.8mm 45.8mm;
+    left: 4mm;
+    list-style: none;
+    position: absolute;
+    top: 102.4mm;
+}
+
+.tag-item {
+    position: relative;
+}
+
+.tag-item-code {
+    left: 0mm;
+    position: absolute;
+    top: 0mm;
+}
+
+.tag-item-name {
+    font-weight: 700;
+    right: 0mm;
+    top: -0.2mm;
+}
+
+.tag-item-value {
+    font-family: "Liberation Mono", monospace;
+    font-size: 5pt;
+    right: 0mm;
+    top: 2.95mm;
+}
+
+.tag-more {
+    font-style: italic;
+    padding-top: 0.8mm;
+    white-space: nowrap;
+}
+
+@page {
+    margin: 0mm 0mm 0mm 0mm;
+    size: 101.6mm 152.4mm;
+}

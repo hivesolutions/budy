@@ -1,0 +1,4 @@
+frontends/admin/node_modules
+frontends/admin/.parcel-cache
+frontends/admin/coverage
+src/budy/static/admin-ui

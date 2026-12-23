@@ -1,0 +1,138 @@
+.orders-list {
+    display: flex;
+    flex-direction: column;
+}
+
+.orders-list-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--color-gray-200);
+}
+
+.orders-list-search {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: 0 1 280px;
+    margin: 6px 0;
+}
+
+.orders-list-search > .icon {
+    position: absolute;
+    left: 10px;
+    z-index: 1;
+    color: var(--color-gray-500);
+    pointer-events: none;
+}
+
+.orders-list-search .text-input-container {
+    flex: 1;
+}
+
+.orders-list-query {
+    height: 34px;
+    padding-left: 30px;
+    border-color: var(--color-gray-200);
+    background-color: var(--color-gray-50);
+}
+
+.orders-list-reference {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+    color: var(--color-gray-500);
+}
+
+.orders-list-gift {
+    color: var(--color-error-500);
+}
+
+.orders-list-id,
+.orders-list-id:hover {
+    font-family: var(--font-family-mono);
+    font-size: 12.5px;
+    font-weight: 500;
+}
+
+.orders-list-time {
+    font-family: var(--font-family-mono);
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.orders-list-customer {
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.orders-list-stack {
+    display: inline-flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.orders-list-detail {
+    font-family: var(--font-family-mono);
+    font-size: 11px;
+    color: var(--color-gray-500);
+    white-space: nowrap;
+}
+
+.orders-list-empty {
+    color: var(--color-gray-400);
+}
+
+.orders-list-footer {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    font-size: 12.5px;
+}
+
+.orders-list-pages {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--font-family-mono);
+    font-size: 12px;
+}
+
+.orders-list-page {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border: 1px solid var(--color-gray-200);
+    border-radius: var(--radius-sm);
+    background-color: var(--color-white);
+    color: var(--color-gray-700);
+    cursor: pointer;
+}
+
+.orders-list-page:hover:not(:disabled) {
+    background-color: var(--color-gray-50);
+}
+
+.orders-list-page:disabled {
+    color: var(--color-gray-300);
+    cursor: default;
+}
+
+@media (max-width: 768px) {
+    .orders-list-filters {
+        padding: 0;
+        border-bottom: none;
+    }
+
+    .orders-list-search {
+        flex: 1 1 100%;
+    }
+}

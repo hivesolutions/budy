@@ -46,6 +46,7 @@ from . import measurement
 from . import media
 from . import order_line
 from . import order
+from . import pickup
 from . import product
 from . import referral
 from . import season
@@ -77,6 +78,7 @@ from .measurement import Measurement
 from .media import Media
 from .order_line import OrderLine
 from .order import Order
+from .pickup import Pickup
 from .product import Product
 from .referral import Referral
 from .season import Season

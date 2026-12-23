@@ -39,6 +39,7 @@ import appier_extras
 
 from . import store
 from . import bundle
+from . import pickup
 from . import product
 from . import country
 from . import voucher
@@ -259,6 +260,14 @@ class Order(bundle.Bundle):
         return super(Order, cls).validate() + [
             appier.string_lt("notes", 2001),
         ]
+
+    @classmethod
+    def indexes(cls):
+        # indexes the time of the import into Omni (kept in the meta of
+        # the order, with no field of its own), so that the paid orders
+        # not imported into Omni are listed and counted without going
+        # through every order (eg: in the tabs of the admin)
+        return super(Order, cls).indexes() + [("meta.omni_timestamp", "hashed")]
 
     @classmethod
     def list_names(cls):
@@ -617,15 +626,6 @@ class Order(bundle.Bundle):
         key = payment["key"]
         order = cls.get(key=key, raise_e=False)
         order.cancel_s(notify=True)
-
-    @classmethod
-    def _is_mongo(cls):
-        # verifies if the data source in use is MongoDB, the only engine for
-        # which the atomic operations of the Omni imports (their lock and
-        # targeted writes) are implemented, the other engines (eg: TinyDB)
-        # using basic implementations through the model API
-        adapter = appier.get_adapter()
-        return isinstance(adapter, appier.MongoAdapter)
 
     def pre_validate(self):
         bundle.Bundle.pre_validate(self)
@@ -1161,6 +1161,20 @@ class Order(bundle.Bundle):
         self.decrement_inventory_s()
         self.save()
 
+        # creates the pickup of the order in case it's picked up at a store
+        # and the store pickups are run by budy, a failure in its creation
+        # (eg: an order that already has a pickup) not failing the payment,
+        # as the pickup can then be created by hand
+        pickup_enabled = appier.conf("PICKUP_ENABLED", False, cast=bool)
+        if pickup_enabled and self.store:
+            try:
+                self.create_pickup_s()
+            except Exception as exception:
+                self.logger.warning(
+                    "Problem creating pickup of order %s - %s ..."
+                    % (self.reference, exception)
+                )
+
         # wakes the import scheduler of the app in case the order is waiting
         # to be imported into Omni, so that it's imported right after its
         # payment, instead of in the next import cycle (that remains as the
@@ -1387,6 +1401,16 @@ class Order(bundle.Bundle):
         )
         return not omni_pending
 
+    @appier.operation(name="Create Pickup")
+    def create_pickup_s(self):
+        """
+        Creates the pickup of the paid order at its store, sourcing
+        its items, for the orders paid before the store pickups were
+        run by budy or whose pickup failed to be created.
+        """
+
+        pickup.Pickup.create_s(self)
+
     @appier.operation(
         name="Import Seeplus",
         description="""Imports the order into Seeplus, allowing internal
@@ -1433,6 +1457,14 @@ class Order(bundle.Bundle):
         # validates that the order is ready to be imported
         api = self.owner.get_seeplus_api()
         appier.verify(self.paid, message="Order is not yet paid")
+
+        # verifies that the order is not picked up through budy (with a
+        # pickup of its own), as an order is run by either Seeplus or the
+        # store pickups of budy, so that it's never fulfilled twice
+        appier.verify(
+            not pickup.Pickup.get(order=self.id, raise_e=False),
+            message="Order already has a pickup in budy",
+        )
 
         # verifies if the current order is already "marked" with the
         # Seeplus import timestamp, if that's the case and the strict mode
@@ -2574,21 +2606,3 @@ class Order(bundle.Bundle):
             {"$set": {"omni_lock": 0.0}},
         )
         self.omni_lock = 0.0
-
-    def _set_fields(self, **values):
-        # sets the provided values in the data source entry of the order (and
-        # in the instance), with MongoDB through a targeted update, so that no
-        # other value of the order changed in the meantime (eg: by an admin)
-        # is overwritten, and with any other engine (eg: TinyDB) through the
-        # save of a reloaded order, that may overwrite a change made between
-        # its reload and its save
-        if self.__class__._is_mongo():
-            store = self._get_store()
-            store.update({"_id": self._id}, {"$set": values})
-        else:
-            order = self.reload()
-            for name, value in appier.legacy.iteritems(values):
-                setattr(order, name, value)
-            order.save()
-        for name, value in appier.legacy.iteritems(values):
-            setattr(self, name, value)

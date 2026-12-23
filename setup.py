@@ -33,7 +33,7 @@ import setuptools
 
 setuptools.setup(
     name="budy",
-    version="0.18.5",
+    version="0.20.1",
     author="Hive Solutions Lda.",
     author_email="development@hive.pt",
     description="Budy E-commerce System",
@@ -48,13 +48,22 @@ setuptools.setup(
         "budy.controllers.web",
         "budy.models",
         "budy.test",
+        "budy.test.bots",
+        "budy.test.controllers",
+        "budy.test.controllers.api",
+        "budy.test.controllers.web",
+        "budy.test.models",
     ],
     test_suite="budy.test",
     package_dir={"": os.path.normpath("src")},
     package_data={
         "budy": [
+            "bundles/*.json",
             "static/css/*.css",
+            "static/fonts/*",
+            "static/images/tag/*",
             "static/js/*.js",
+            "static/admin-ui/*",
             "templates/*.tpl",
             "templates/order/*.tpl",
             "templates/partials/*.tpl",
@@ -85,6 +94,7 @@ setuptools.setup(
         "Programming Language :: Python :: 3.12",
         "Programming Language :: Python :: 3.13",
         "Programming Language :: Python :: 3.14",
+        "Programming Language :: Python :: 3.15",
     ],
     long_description=open(os.path.join(os.path.dirname(__file__), "README.md"), "rb")
     .read()

@@ -50,6 +50,7 @@ class BudyApp(appier.WebApp):
         self.import_scheduler = bots.ImportScheduler(self)
         self.omni_api = None
         self.seeplus_api = None
+        self.colony_print_api = None
 
     def start(self):
         appier.WebApp.start(self)
@@ -96,8 +97,16 @@ class BudyApp(appier.WebApp):
         self.seeplus_api = seeplus.API()
         return self.seeplus_api
 
+    def get_colony_print_api(self):
+        import colony_print
+
+        if self.colony_print_api:
+            return self.colony_print_api
+        self.colony_print_api = colony_print.API()
+        return self.colony_print_api
+
     def _version(self):
-        return "0.18.5"
+        return "0.20.1"
 
     def _description(self):
         return "Budy"
