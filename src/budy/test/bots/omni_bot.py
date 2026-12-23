@@ -164,6 +164,37 @@ class OmniBotTest(unittest.TestCase):
         self.assertEqual(budy.Product.get(product_id="P2").quantity_hand, 5.0)
         self._verify(catalogue, names=("P1",))
 
+    def test_tick_failure_changed(self):
+        api, catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+        self._run(bot, catalogue)
+        sub_product = catalogue["sub_products"][200]
+
+        # changes the code of a size in Omni before each one of the requests of
+        # a run is failed in turn, the previous size being kept until the new
+        # one is created, that never happens with no stock and prices
+        self.app.logger.disabled = True
+        try:
+            for index in self._indexes(len(catalogue["requests"])):
+                sub_product.update(
+                    company_product_code="P1-%d" % (20 + index), modify_date=index + 2
+                )
+                self._run(bot, catalogue, hook=self._fail, index=index)
+                product = budy.Product.get(product_id="P1")
+
+                self.assertEqual(product.quantity_hand > 0.0, True)
+                self.assertEqual(product.price, 20.0)
+                for measurement in budy.Measurement.find():
+                    self.assertEqual(measurement.quantity_hand, 5.0)
+                    self.assertEqual(measurement.price, 20.0)
+
+                exception, _called = self._run(bot, catalogue)
+
+                self.assertEqual(exception, None)
+                self._verify(catalogue)
+        finally:
+            self.app.logger.disabled = False
+
     def test_tick_unavailable(self):
         api, catalogue = self._build_catalogue()
         for index in range(6):
@@ -459,6 +490,62 @@ class OmniBotTest(unittest.TestCase):
 
         self.assertEqual(exception, None)
         self._verify(catalogue)
+
+    def test_tick_sub_product_skipped(self):
+        api, catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+
+        # a (new) product skipped as its stock can't be retrieved is created by
+        # its size, with the data of the store and not the one out of it
+        index = 1
+        self.app.logger.disabled = True
+        try:
+            exception, called = self._run(bot, catalogue, hook=self._fail, index=index)
+        finally:
+            self.app.logger.disabled = False
+
+        product = budy.Product.get(product_id="P1")
+
+        self.assertEqual(exception, None)
+        self.assertEqual(called, [index])
+        self.assertEqual(product.meta["retail_price"], 20.0)
+        self.assertEqual(product.meta["stocks"][0]["store_name"], "other")
+        self._verify(catalogue)
+
+    def test_tick_changed(self):
+        api, catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+        self._run(bot, catalogue)
+
+        # a product and a size whose codes changed in Omni, no longer being
+        # listed by the store, are kept as they are, instead of being replaced
+        # by ones with no stock and prices, that can only come from the store
+        store = dict(catalogue["store"])
+        catalogue["store"].clear()
+        catalogue["products"][101]["company_product_code"] = "P3"
+        catalogue["sub_products"][200].update(
+            company_product_code="P1-11", modify_date=2
+        )
+        exception, _called = self._run(bot, catalogue)
+        measurement = budy.Measurement.get()
+
+        self.assertEqual(exception, None)
+        self.assertEqual(budy.Product.count(), 2)
+        self.assertEqual(budy.Product.get(product_id="P2").quantity_hand, 5.0)
+        self.assertEqual(budy.Measurement.count(), 1)
+        self.assertEqual(measurement.value, 10)
+        self.assertEqual(measurement.quantity_hand, 5.0)
+        self.assertEqual(measurement.price, 20.0)
+
+        # once the store lists them again both are created with its data
+        catalogue["store"].update(store)
+        exception, _called = self._run(bot, catalogue)
+        product = budy.Product.get(product_id="P3")
+
+        self.assertEqual(exception, None)
+        self.assertEqual(product.quantity_hand, 5.0)
+        self.assertEqual(product.price, 20.0)
+        self._verify_product(catalogue, budy.Product.get(product_id="P1"), 100)
 
     def test_tick_products(self):
         api, catalogue = self._build_catalogue()
@@ -2019,32 +2106,37 @@ class OmniBotTest(unittest.TestCase):
             code = entity["company_product_code"]
             if names and not code in names:
                 continue
-            product = products[code]
-            sub_products = dict(
-                (int(sub_product["company_product_code"].split("-")[1]), _object_id)
-                for _object_id, sub_product in catalogue["sub_products"].items()
-                if sub_product["product"]["company_product_code"] == code
-            )
-            measurements = dict(
-                (measurement.value, measurement) for measurement in product.measurements
-            )
-            store = catalogue["store"]
-            stocks = [
-                store[_object_id]["stock_on_hand"]
-                for _object_id in sub_products.values() or [object_id]
-            ]
+            self._verify_product(catalogue, products[code], object_id)
 
-            self.assertEqual(product.short_description, entity["name"])
-            self.assertEqual(product.quantity_hand, sum(stocks))
-            self.assertEqual(product.price, store[object_id]["retail_price"])
-            self.assertEqual(self._get_lock(code) or 0.0, 0.0)
-            self.assertEqual(len(product.measurements), len(sub_products))
-            self.assertEqual(set(measurements), set(sub_products))
-            for value, _object_id in sub_products.items():
-                self.assertEqual(
-                    measurements[value].quantity_hand,
-                    store[_object_id]["stock_on_hand"],
-                )
+    def _verify_product(self, catalogue, product, object_id):
+        store = catalogue["store"]
+        sub_products = dict(
+            (int(sub_product["company_product_code"].split("-")[1]), _object_id)
+            for _object_id, sub_product in catalogue["sub_products"].items()
+            if sub_product["product"]["company_product_code"] == product.product_id
+        )
+        measurements = dict(
+            (measurement.value, measurement) for measurement in product.measurements
+        )
+        stocks = [
+            store[_object_id]["stock_on_hand"]
+            for _object_id in sub_products.values() or [object_id]
+        ]
+        name = catalogue["products"][object_id]["name"]
+
+        self.assertEqual(product.short_description, name)
+        self.assertEqual(product.quantity_hand, sum(stocks))
+        self.assertEqual(product.price, store[object_id]["retail_price"])
+        self.assertEqual(self._get_lock(product.product_id) or 0.0, 0.0)
+        self.assertEqual(len(product.measurements), len(sub_products))
+        self.assertEqual(set(measurements), set(sub_products))
+        for value, _object_id in sub_products.items():
+            measurement = measurements[value]
+
+            self.assertEqual(
+                measurement.quantity_hand, store[_object_id]["stock_on_hand"]
+            )
+            self.assertEqual(measurement.price, store[_object_id]["retail_price"])
 
     def _race(self, bot, name, product_id):
         # syncs the product by hand, with newer data, while the next request of

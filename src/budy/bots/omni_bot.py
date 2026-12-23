@@ -197,6 +197,13 @@ class OmniBot(base.Bot):
             failures = 0
             if not merchandise:
                 continue
+
+            # skips the product in case its code changed in Omni, as another one
+            # would be created with no stock and prices, being left to the listing
+            # of the store, that has them
+            if not merchandise["company_product_code"] == product.product_id:
+                continue
+
             merchandise.pop("stock_on_hand", None)
             merchandise.pop("retail_price", None)
             merchandise.pop("price", None)
@@ -235,6 +242,13 @@ class OmniBot(base.Bot):
             failures = 0
             if not merchandise:
                 continue
+
+            # skips the measurement in case its code or product changed in Omni,
+            # for the same reason, the current one being kept until the new one
+            # is created from the listing of the store
+            if self.is_changed(measurement, merchandise, merchandise):
+                continue
+
             merchandise.pop("stock_on_hand", None)
             merchandise.pop("retail_price", None)
             merchandise.pop("price", None)
@@ -411,9 +425,7 @@ class OmniBot(base.Bot):
                 sub_product = api.get_sub_product(object_id)
                 sub_item = self.get_store_merchandise(sub_product)
                 appier.verify(
-                    sub_product["product"]["company_product_code"] == product.product_id
-                    and sub_item[0]["company_product_code"]
-                    == meta.get("company_product_code", None),
+                    not self.is_changed(measurement, sub_product, sub_item[0]),
                     message="Size code or product changed in Omni",
                     code=409,
                 )
@@ -636,7 +648,13 @@ class OmniBot(base.Bot):
         )
         if not measurement:
             product = api.get_product(product["object_id"])
-            self.sync_product(product, force=True)
+            product, product_line, product_lines = self.get_store_merchandise(product)
+            self.sync_product(
+                product,
+                inventory_line=product_line,
+                inventory_lines=product_lines,
+                force=True,
+            )
             measurement = budy.Measurement.from_omni(
                 merchandise,
                 sub_product=sub_product,
@@ -827,6 +845,17 @@ class OmniBot(base.Bot):
     def get_threshold(self):
         api = self.get_api()
         return budy.Order.get_omni_threshold(api)
+
+    def is_changed(self, measurement, sub_product, merchandise):
+        # verifies if the code or the product of the measurement are no longer
+        # the ones that it has in Omni, a new measurement being created if it's
+        # synced, as both of them are used to find the one to be updated
+        product = measurement.product and measurement.product.resolve()
+        product_id = product.product_id if product else None
+        code = measurement.meta.get("company_product_code", None)
+        if not sub_product["product"]["company_product_code"] == product_id:
+            return True
+        return not merchandise["company_product_code"] == code
 
     def is_locked(self, exception):
         # verifies if the provided exception is the refusal of the lock of a
