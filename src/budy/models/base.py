@@ -181,6 +181,24 @@ class BudyBase(appier_extras.admin.Base):
         for name, value in appier.legacy.iteritems(values):
             setattr(self, name, value)
 
+    def _push_fields(self, **values):
+        # appends the provided values to the lists of the data source entry of
+        # the entity (and of the instance), with MongoDB through an atomic update,
+        # so that the values appended in the meantime (eg: by the bot) are kept,
+        # and with any other engine (eg: TinyDB) through the save of a reloaded
+        # entity, that may overwrite a change made between its reload and its save
+        if self.__class__._is_mongo():
+            store = self._get_store()
+            pushes = dict((name, {"$each": value}) for name, value in values.items())
+            store.update({"_id": self._id}, {"$push": pushes})
+        else:
+            entity = self.reload()
+            for name, value in appier.legacy.iteritems(values):
+                setattr(entity, name, (getattr(entity, name) or []) + value)
+            entity.save()
+        for name, value in appier.legacy.iteritems(values):
+            setattr(self, name, (getattr(self, name) or []) + value)
+
     def _lock_field(self, name, timeout, message=None):
         """
         Locks the entity through the provided (time) field, refusing the

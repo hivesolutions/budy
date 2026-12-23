@@ -5,4 +5,5 @@ stripe-api
 easypay-api
 paypal-api
 seeplus-api
+nexmo-api
 pillow<7

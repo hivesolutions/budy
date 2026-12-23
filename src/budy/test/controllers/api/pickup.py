@@ -549,6 +549,8 @@ class PickupAPITest(unittest.TestCase):
         self.assertEqual(item["stock_here"], 0)
         self.assertEqual(item["stock_source"], 5)
         self.assertEqual([event["status"] for event in data["events"]], ["to_dispatch"])
+        self.assertEqual(data["messages"], [])
+        self.assertEqual(data["phone"], "912 345 678")
         self.assertEqual(data["printer"], False)
         self.assertNotIn("code", data)
 
@@ -574,11 +576,19 @@ class PickupAPITest(unittest.TestCase):
         data = self._post(path + "receive", dict(), headers)
         self.assertEqual(data["status"], "at_store")
 
+        event = appier_extras.admin.Event(name="pickup.*", handler="http")
+        event.save()
+        self.app.delay = lambda method, kwargs: None
+
         data = self._post(path + "ready", dict(), headers)
         self.assertEqual(data["status"], "ready")
 
         data = self._post(path + "remind", dict(last=True), headers)
         self.assertEqual(data["notifications"], ["pickup.ready", "pickup.last_call"])
+        self.assertEqual(
+            [(message["name"], message["channel"]) for message in data["messages"]],
+            [("pickup.ready", "http"), ("pickup.last_call", "http")],
+        )
 
         # a wrong code never hands over the pickup
         code = budy.Pickup.get(id=pickup.id, rules=False).code
@@ -1129,6 +1139,7 @@ class PickupAPITest(unittest.TestCase):
             last_name="last name",
             address="address",
             city="city",
+            phone_number="912 345 678",
         )
         address.save()
 

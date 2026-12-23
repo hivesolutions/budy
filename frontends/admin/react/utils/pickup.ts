@@ -1,4 +1,4 @@
-import { Pickup, PickupCounts, PickupDetail } from "../api/budy";
+import { Pickup, PickupCounts, PickupDetail, PickupMessage } from "../api/budy";
 import { Variant } from "./order";
 
 export type PickupTab =
@@ -102,6 +102,16 @@ export const NOTIFICATIONS = new Map<string, string>([
     ["pickup.collected", "Collected"]
 ]);
 
+/**
+ * The names of the channels of the notifications, by the handler of
+ * budy that sends them (the email being sent by the store or by Mailme).
+ */
+export const CHANNELS = new Map<string, string>([
+    ["http", "email"],
+    ["mailme", "email"],
+    ["nexmo", "SMS"]
+]);
+
 export const findPickupTab = (value: string | null): PickupTabInfo =>
     PICKUP_TABS.find((tab) => tab.value === value) ?? PICKUP_TABS[0];
 
@@ -157,13 +167,45 @@ export const pickupWaiting = (pickup: Pickup, now: number): string => {
 };
 
 /**
- * Formats a day as its day of the month and month (e.g. "13 Dec").
+ * Formats the day of a deadline as its day of the month and month (e.g.
+ * "13 Dec"), in UTC, as it's the one that the customer was told.
  */
 export const formatShortDay = (timestamp: number): string =>
     new Date(timestamp * 1000).toLocaleDateString("en-GB", {
         day: "numeric",
-        month: "short"
+        month: "short",
+        timeZone: "UTC"
     });
+
+export interface Notice {
+    name: string;
+    label: string;
+    channels: string;
+    time: number;
+}
+
+/**
+ * The notifications sent to the customer of a pickup, oldest first, each
+ * one with the channels it was sent through (e.g. "email and SMS"), as
+ * the messages of a notification share its time.
+ */
+export const pickupNotices = (messages: PickupMessage[]): Notice[] => {
+    const groups = new Map<string, PickupMessage[]>();
+    for (const message of messages) {
+        const key = `${message.name}:${message.timestamp}`;
+        groups.set(key, [...(groups.get(key) ?? []), message]);
+    }
+    return Array.from(groups.values()).map((group) => ({
+        name: group[0].name,
+        label: NOTIFICATIONS.get(group[0].name) ?? group[0].name,
+        channels: Array.from(
+            new Set(
+                group.map(({ channel }) => CHANNELS.get(channel) ?? channel)
+            )
+        ).join(" and "),
+        time: group[0].timestamp
+    }));
+};
 
 export interface Milestone {
     label: string;
@@ -212,11 +254,12 @@ export const pickupMilestones = (
 };
 
 /**
- * The days left for a ready pickup to be collected, negative once
- * its deadline passed, none when it has no deadline.
+ * The days left for a ready pickup to be collected, zero in its last
+ * (UTC) day, negative once its deadline passed, none when it has no
+ * deadline.
  */
 export const pickupDaysLeft = (pickup: Pickup, now: number): number | null => {
     if (!pickup.deadline) return null;
-    const days = (pickup.deadline - now) / 86400;
-    return days < 0 ? Math.floor(days) : Math.ceil(days);
+    const days = Math.floor(pickup.deadline / 86400) - Math.floor(now / 86400);
+    return pickup.deadline < now ? Math.min(days, -1) : days;
 };

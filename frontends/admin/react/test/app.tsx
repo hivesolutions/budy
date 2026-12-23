@@ -49,6 +49,7 @@ const ROUTES: Record<string, unknown> = {
         source: null,
         created: NOW - 60,
         notifications: [],
+        messages: [],
         items: [],
         events: [],
         printer: false,
