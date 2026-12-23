@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 * Products no longer left with only some of their images when their sync from Omni fails halfway - [#96](https://github.com/hivesolutions/budy/issues/96)
+* Sizes created by hand no longer removed by the sync from Omni
 
 ## [0.20.1] - 2026-12-17
 

@@ -261,7 +261,11 @@ class OmniBot(base.Bot):
         # removes it immediately from the data source, to avoid any
         # possible duplicated value (would create issue in product)
         for measurement in measurements:
-            object_id = measurement.meta.get("object_id", 0)
+            # skips the measurements that are unknown to Omni (eg: created by
+            # hand), as they are not duplicates of each other
+            object_id = measurement.meta.get("object_id", None)
+            if not object_id:
+                continue
             if object_id in object_ids:
                 # locks the product of the measurement, as it's also saved by the
                 # removal, keeping the measurement until the next run in case the
