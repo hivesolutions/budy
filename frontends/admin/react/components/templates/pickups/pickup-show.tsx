@@ -22,7 +22,6 @@ import {
     TimelineEvent
 } from "../../molecules";
 import {
-    NOTIFICATIONS,
     formatDate,
     formatMoney,
     formatPickupStatus,
@@ -30,7 +29,8 @@ import {
     formatShortDay,
     formatTimestamp,
     pickupDaysLeft,
-    pickupMilestones
+    pickupMilestones,
+    pickupNotices
 } from "../../../utils";
 import {
     PickupScanner,
@@ -63,6 +63,9 @@ const SCAN_NOTICES = new Map<string, string>([
 export const pickupEvents = (pickup: PickupDetail): TimelineEvent[] => {
     const store = pickup.store.name;
     const source = pickup.source?.name;
+    const notice = pickupNotices(pickup.messages).find(
+        ({ name }) => name === "pickup.ready"
+    );
     const titles: Record<string, [string, string?, TimelineEvent["variant"]?]> =
         {
             to_source: ["Waiting for a source", "No shop holds every item"],
@@ -78,7 +81,9 @@ export const pickupEvents = (pickup: PickupDetail): TimelineEvent[] => {
             reserved: [`Reserved at ${store}`, "The items stay in the shop"],
             ready: [
                 "Ready",
-                "The customer got the pickup code by email",
+                notice
+                    ? `The pickup code was sent by ${notice.channels}`
+                    : "No notification is set to send the pickup code",
                 "success"
             ],
             collected: ["Collected", "Handed over with the code", "success"],
@@ -321,7 +326,7 @@ const PickupPage: FC = () => {
         ),
         ready: step(
             `Hand over to ${customer}`,
-            "The 6 digit code the customer got by email. A wrong code never hands over.",
+            "The 6 digit code the customer got by email or SMS. A wrong code never hands over.",
             <form className="pickup-show-inline" onSubmit={onConfirm}>
                 <TextInput
                     aria-label="Pickup code"
@@ -632,10 +637,14 @@ const PickupPage: FC = () => {
                             )}
                         </SideSection>
                         <SideSection title="Notified">
-                            {pickup.notifications.length ? (
-                                pickup.notifications.map((name) => (
-                                    <span key={name}>
-                                        {NOTIFICATIONS.get(name) ?? name}
+                            {pickup.messages.length ? (
+                                pickupNotices(pickup.messages).map((notice) => (
+                                    <span key={`${notice.name}:${notice.time}`}>
+                                        {notice.label}
+                                        <span className="pickup-show-detail">
+                                            {notice.channels} ·{" "}
+                                            {formatDate(notice.time)}
+                                        </span>
                                     </span>
                                 ))
                             ) : (

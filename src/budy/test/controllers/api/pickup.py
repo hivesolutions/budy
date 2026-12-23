@@ -549,6 +549,8 @@ class PickupAPITest(unittest.TestCase):
         self.assertEqual(item["stock_here"], 0)
         self.assertEqual(item["stock_source"], 5)
         self.assertEqual([event["status"] for event in data["events"]], ["to_dispatch"])
+        self.assertEqual(data["messages"], [])
+        self.assertEqual(data["phone"], "912 345 678")
         self.assertEqual(data["printer"], False)
         self.assertNotIn("code", data)
 
@@ -1129,6 +1131,7 @@ class PickupAPITest(unittest.TestCase):
             last_name="last name",
             address="address",
             city="city",
+            phone_number="912 345 678",
         )
         address.save()
 

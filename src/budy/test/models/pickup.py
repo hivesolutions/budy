@@ -50,11 +50,16 @@ class PickupTest(unittest.TestCase):
     def setUp(self):
         self.app = budy.BudyApp(level=logging.ERROR)
         appier.conf_s("PICKUP_TRANSFER", True)
+        for handler in ("http", "nexmo"):
+            event = appier_extras.admin.Event(name="pickup.*", handler=handler)
+            event.save()
         self.notifications = []
+        self.handlers = []
         self._notify_g = appier_extras.admin.Event.__dict__.get("notify_g", None)
         appier_extras.admin.Event.notify_g = classmethod(
-            lambda cls, name, arguments=None: self.notifications.append(
-                (name, arguments["params"])
+            lambda cls, name, handlers=None, arguments=None: (
+                self.notifications.append((name, arguments["params"])),
+                self.handlers.append(handlers),
             )
         )
 
@@ -607,6 +612,15 @@ class PickupTest(unittest.TestCase):
         self.assertEqual(params["pickup"]["id"], pickup.id)
         self.assertEqual(params["order"]["reference"], order.reference)
         self.assertNotIn("code", params["pickup"])
+
+        # the values of the SMS are ready to be used in its text, as the
+        # name of the store with neither its number nor accents
+        self.assertEqual(params["phone"], "351912345678")
+        self.assertEqual(params["store"], "norte")
+        self.assertEqual(
+            params["deadline"],
+            time.strftime("%d/%m/%Y", time.gmtime(pickup.deadline)),
+        )
 
         self.assertRaises(appier.AssertionError, pickup.mark_ready_s)
 
@@ -1327,6 +1341,74 @@ class PickupTest(unittest.TestCase):
             self.notifications[-1][1]["extra"], dict(email="other@email.com")
         )
 
+        # every message sent is recorded, by its handler
+        messages = budy.Pickup.get(id=pickup.id).messages
+        self.assertEqual(
+            [(message["name"], message["channel"]) for message in messages],
+            [("pickup.ready", "http"), ("pickup.ready", "nexmo")] * 2,
+        )
+        self.assertEqual(messages[0]["timestamp"], messages[1]["timestamp"])
+        self.assertTrue(messages[2]["timestamp"] > messages[1]["timestamp"])
+
+        # the name of the store has no accents, that would make the SMS longer
+        store = budy.Store.get(id=pickup.store.id)
+        store.name = appier.legacy.u("09-São João")
+        store.save()
+        budy.Pickup.get(id=pickup.id).notify_s("pickup.reminder")
+
+        self.assertEqual(self.notifications[-1][1]["store"], "Sao Joao")
+
+        # a pickup that is not ready yet has no deadline
+        pickup = self._create_dispatched()
+        pickup.notify_s("pickup.custom")
+
+        self.assertEqual(self.notifications[-1][1]["deadline"], None)
+
+    def test_notify_no_phone(self):
+        pickup = self._create_ready()
+        address = pickup.order.billing_address
+        address.phone_number = None
+        address.save()
+
+        # a customer with no phone number gets the email only
+        pickup = budy.Pickup.get(id=pickup.id)
+        pickup.notify_s("pickup.reminder")
+
+        self.assertEqual(self.handlers, [["http", "nexmo"], ["http"]])
+        self.assertEqual(self.notifications[-1][1]["phone"], None)
+        messages = budy.Pickup.get(id=pickup.id).messages
+        self.assertEqual(
+            [(message["name"], message["channel"]) for message in messages[2:]],
+            [("pickup.reminder", "http")],
+        )
+
+    def test_notify_no_events(self):
+        for event in appier_extras.admin.Event.find(handler="http"):
+            event.delete()
+        pickup = self._create_ready()
+        address = pickup.order.billing_address
+        address.phone_number = None
+        address.save()
+
+        # with only the SMS set, nothing is sent to a customer with no phone
+        # number, the reminder being still recorded so that it's not repeated
+        pickup = budy.Pickup.get(id=pickup.id)
+        pickup.notify_s("pickup.reminder")
+
+        pickup = budy.Pickup.get(id=pickup.id)
+        self.assertEqual(self.handlers, [["nexmo"]])
+        self.assertEqual(len(pickup.messages), 1)
+        self.assertEqual(pickup.notifications, ["pickup.ready", "pickup.reminder"])
+
+        # neither is with no event set at all, nor for the disabled ones
+        event = appier_extras.admin.Event.get(handler="nexmo")
+        event.enabled = False
+        event.save()
+        pickup.notify_s("pickup.last_call")
+
+        self.assertEqual(len(self.notifications), 1)
+        self.assertEqual(len(budy.Pickup.get(id=pickup.id).messages), 1)
+
     def test_notify_stale(self):
         pickup = self._create_ready()
         stale = budy.Pickup.get(id=pickup.id)
@@ -1456,6 +1538,69 @@ class PickupTest(unittest.TestCase):
         order.save()
         self.assertEqual(budy.Pickup.get(id=pickup.id).customer, None)
 
+    def test_phone(self):
+        pickup = self._create_dispatched()
+
+        # the phone number is the one of the billing address of the order, as
+        # the shipping one is a copy of the address of the store
+        order = pickup.order
+        shipping = budy.Address(
+            first_name="Loja",
+            last_name="Norte",
+            address="address",
+            city="city",
+            phone_number="220 167 355",
+        )
+        shipping.save()
+        order.shipping_address = shipping
+        order.save()
+
+        pickup = budy.Pickup.get(id=pickup.id)
+        self.assertEqual(pickup.phone, "912 345 678")
+        self.assertEqual(pickup.mobile, "351912345678")
+
+        order.billing_address = None
+        order.save()
+
+        pickup = budy.Pickup.get(id=pickup.id)
+        self.assertEqual(pickup.phone, None)
+        self.assertEqual(pickup.mobile, None)
+
+    def test_mobile(self):
+        pickup = self._create_dispatched()
+        address = pickup.order.billing_address
+
+        for phone, country, expected in (
+            ("912 345 678", "PT", "351912345678"),
+            ("912-345-678", "pt", "351912345678"),
+            ("+351 912 345 678", "PT", "351912345678"),
+            ("(+351) 912 345 678", None, "351912345678"),
+            ("00351912345678", "ES", "351912345678"),
+            ("351912345678", "PT", "351912345678"),
+            ("+34 612 345 678", "PT", "34612345678"),
+            ("0034612345678", "ES", "34612345678"),
+            # a number with no dial prefix is not guessed for other countries,
+            # as the code would be sent to the number of someone else
+            ("912 345 678", "ES", None),
+            ("612 345 678", "ES", None),
+            ("912 345 678", None, None),
+            # the numbers that can't receive an SMS
+            ("220 167 355", "PT", None),
+            ("+351 220 167 355", "PT", None),
+            ("91234567", "PT", None),
+            ("9123456789", "PT", None),
+            ("+351 912 345 678 / 220 167 355", "PT", None),
+            ("+0 912 345 678", "PT", None),
+            ("+12", "PT", None),
+            ("n/a", "PT", None),
+            ("+", "PT", None),
+            ("", "PT", None),
+            (None, "PT", None),
+        ):
+            address.phone_number = phone
+            address.country = country
+            self.assertEqual(pickup.mobile, expected, phone)
+
     def _create_store(self, name, omni_id):
         store = budy.Store(name=name, currency_code="EUR")
         if omni_id:
@@ -1491,6 +1636,8 @@ class PickupTest(unittest.TestCase):
             last_name="last name",
             address="address",
             city="city",
+            country="PT",
+            phone_number="912 345 678",
         )
         address.save()
 

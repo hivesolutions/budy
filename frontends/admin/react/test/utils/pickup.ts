@@ -10,6 +10,7 @@ import {
     formatShortDay,
     pickupDaysLeft,
     pickupMilestones,
+    pickupNotices,
     pickupRoute,
     pickupWaiting
 } from "../../utils";
@@ -137,6 +138,41 @@ describe("PickupTest", () => {
     test("test_format_short_day", () => {
         expect(formatShortDay(NOW)).toBe("15 Dec");
         expect(formatShortDay(NOW + 17 * 86400)).toBe("1 Jan");
+    });
+
+    test("test_pickup_notices", () => {
+        expect(pickupNotices([])).toEqual([]);
+
+        // the messages of a notification are told together, by the names of
+        // their channels, apart from the ones of the same one sent again
+        expect(
+            pickupNotices([
+                { name: "pickup.ready", channel: "http", timestamp: NOW },
+                { name: "pickup.ready", channel: "nexmo", timestamp: NOW },
+                { name: "pickup.custom", channel: "kafka", timestamp: NOW },
+                { name: "pickup.ready", channel: "http", timestamp: NOW + 60 },
+                { name: "pickup.ready", channel: "mailme", timestamp: NOW + 60 }
+            ])
+        ).toEqual([
+            {
+                name: "pickup.ready",
+                label: "Ready, with the code",
+                channels: "email and SMS",
+                time: NOW
+            },
+            {
+                name: "pickup.custom",
+                label: "pickup.custom",
+                channels: "kafka",
+                time: NOW
+            },
+            {
+                name: "pickup.ready",
+                label: "Ready, with the code",
+                channels: "email",
+                time: NOW + 60
+            }
+        ]);
     });
 
     test("test_pickup_milestones", () => {

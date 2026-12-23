@@ -34,6 +34,8 @@ import hmac
 import time
 import base64
 import random
+import datetime
+import unicodedata
 
 import appier
 import appier_extras
@@ -53,6 +55,15 @@ the last call, before the pickup expires """
 REMINDER_NAMES = ["pickup.reminder", "pickup.last_call"]
 """ The names of the notifications of the reminders of a
 ready pickup, by the order in which they're sent """
+
+SMS_HANDLERS = ("nexmo",)
+""" The handlers of the events that send an SMS, used only with
+a customer that has a phone number to receive it """
+
+MOBILE_REGEX = re.compile(r"^\+(3519\d{8}|(?!351)[1-9]\d{7,14})$")
+""" The regular expression that matches the phone numbers (in their
+international form) to which an SMS is sent, only the mobile ones for
+the numbers of Portugal, capturing their digits """
 
 QR_CODE_REGEX = re.compile(
     r"^A:[^*]*\*B:[^*]*\*C:[^*]*\*D:[^*]*\*E:[^*]*\*F:[^*]*\*G:[^*]*\*H:([^*]+)"
@@ -276,6 +287,15 @@ class Pickup(base.BudyBase):
         observations="""The list of notifications that have
         already been sent for the current pickup, this is used to
         prevent the same notification from being sent multiple times""",
+    )
+
+    messages = appier.field(
+        type=list,
+        initial=[],
+        safe=True,
+        observations="""The log of the notifications of the pickup, each
+        with its event (`name`), the handler that sent it (`channel`, eg:
+        `nexmo` for an SMS) and the time at which it was sent""",
     )
 
     events = appier.field(
@@ -857,24 +877,49 @@ class Pickup(base.BudyBase):
         return appier.legacy.bytes(contents, encoding="utf-8", force=True)
 
     def notify_s(self, name, *args, **kwargs):
+        """
+        Notifies the customer of the provided event, through the
+        handlers set for it (eg: `http` or `mailme` for the email and
+        `nexmo` for the SMS), recording it in the pickup.
+
+        No SMS is sent to a customer with no (valid) mobile number in
+        the order, that still gets the other notifications.
+
+        :type name: String
+        :param name: The name of the event (eg: `pickup.ready`).
+        """
+
         pickup = self.reload(map=True)
         order = self.order.reload(map=True)
         receiver = order.get("email", None)
         receiver = kwargs.get("email", receiver)
         code = getattr(self.reload(rules=False), "code", None)
-        appier_extras.admin.Event.notify_g(
-            name,
-            arguments=dict(
-                params=dict(
-                    payload=pickup,
-                    pickup=pickup,
-                    order=order,
-                    code=code,
-                    receiver=receiver,
-                    extra=kwargs,
-                )
-            ),
-        )
+        phone = self.mobile
+        handlers = self._handlers(name, sms=bool(phone))
+        if handlers:
+            appier_extras.admin.Event.notify_g(
+                name,
+                handlers=handlers,
+                arguments=dict(
+                    params=dict(
+                        payload=pickup,
+                        pickup=pickup,
+                        order=order,
+                        code=code,
+                        receiver=receiver,
+                        phone=phone,
+                        store=self._ascii(self.store.short_name),
+                        deadline=self._day(self.deadline),
+                        extra=kwargs,
+                    )
+                ),
+            )
+        timestamp = time.time()
+        messages = list(pickup.get("messages", None) or [])
+        messages += [
+            dict(name=name, channel=handler, timestamp=timestamp)
+            for handler in handlers
+        ]
         notifications = list(pickup.get("notifications", None) or [])
         exists = name in notifications
         if not exists:
@@ -884,7 +929,7 @@ class Pickup(base.BudyBase):
         # from the ones of the reloaded pickup), as the instance may be stale,
         # the pickup having been changed in the meantime (eg: collected while
         # the bot reminds it), so that such changes are not overwritten
-        self._set_fields(notifications=notifications)
+        self._set_fields(notifications=notifications, messages=messages)
 
     @appier.link(name="Tag")
     def tag_url(self, absolute=False):
@@ -988,6 +1033,73 @@ class Pickup(base.BudyBase):
             return None
         values = (address.first_name, address.last_name)
         return " ".join(value for value in values if value) or None
+
+    @property
+    def phone(self):
+        """
+        The phone number of the customer of the pickup, as given in the
+        billing address of its order, as the shipping address of a pickup
+        order is the one of its store (with the phone number of the store).
+
+        :rtype: String
+        :return: The phone number of the customer, or none in case the
+        order has no billing address (or a phone number in it).
+        """
+
+        address = self.order.billing_address
+        return (address.phone_number if address else None) or None
+
+    @property
+    def mobile(self):
+        """
+        The mobile number of the customer of the pickup to which the SMS
+        are sent, the digits of its phone number with the dial prefix of
+        its country (eg: 351912345678), as expected by the SMS services.
+
+        A number with no dial prefix is only known to be the one of an
+        address in Portugal, any other one being left out, as otherwise
+        the pickup code could be sent to someone else.
+
+        :rtype: String
+        :return: The mobile number of the customer, or none in case it
+        has no number to which an SMS can be sent.
+        """
+
+        number = re.sub(r"[^0-9+]", "", self.phone or "")
+        if number.startswith("00"):
+            number = "+" + number[2:]
+        if not number.startswith("+"):
+            country = self.order.billing_address.country if number else None
+            if not (country or "").upper() == "PT":
+                return None
+            number = "+351" + re.sub(r"^351(?=\d{9}$)", "", number)
+        match = MOBILE_REGEX.match(number)
+        return match.group(1) if match else None
+
+    def _handlers(self, name, sms=True):
+        # the handlers of the events set for the provided one (including the
+        # ones that match several events, eg: `pickup.*`), without the ones
+        # that send an SMS in case there's no number to send it to
+        cls = appier_extras.admin.Event
+        events = cls.find_e(name={"$in": cls._get_permutations(name)})
+        handlers = set(event.handler for event in events)
+        return sorted(
+            handler for handler in handlers if sms or not handler in SMS_HANDLERS
+        )
+
+    def _day(self, timestamp):
+        # the day of a (UTC) date as written in the messages (eg: 02/01/2027),
+        # the same one that is shown in the emails of the store
+        if not timestamp:
+            return None
+        date = datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=timestamp)
+        return date.strftime("%d/%m/%Y")
+
+    def _ascii(self, value):
+        # the value without its accents, as an SMS with any character that is
+        # not in the GSM alphabet holds less than half of the characters
+        value = unicodedata.normalize("NFKD", appier.legacy.u(value or ""))
+        return appier.legacy.str(value.encode("ascii", "ignore"))
 
     def _tag_rows(self, value, size):
         # the modules of the Data Matrix code of a value, none in case it

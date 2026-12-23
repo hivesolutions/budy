@@ -28,6 +28,7 @@ export {
 } from "./order";
 export {
     BOARD_STAGES,
+    CHANNELS,
     NOTIFICATIONS,
     PICKUP_STATUS,
     PICKUP_TABS,
@@ -37,6 +38,7 @@ export {
     formatShortDay,
     pickupDaysLeft,
     pickupMilestones,
+    pickupNotices,
     pickupRoute,
     pickupWaiting
 } from "./pickup";
@@ -44,5 +46,5 @@ export { ScanDetector, scanValue } from "./scan";
 
 export type { Breadcrumb } from "./navigation";
 export type { OrderTab, OrderTabInfo, Variant } from "./order";
-export type { Milestone, PickupTab, PickupTabInfo } from "./pickup";
+export type { Milestone, Notice, PickupTab, PickupTabInfo } from "./pickup";
 export type { Scan, ScanKey } from "./scan";

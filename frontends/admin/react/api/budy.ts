@@ -134,6 +134,12 @@ export interface PickupEvent {
     timestamp: number;
 }
 
+export interface PickupMessage {
+    name: string;
+    channel: string;
+    timestamp: number;
+}
+
 export interface Pickup {
     id: number;
     status: string;
@@ -173,6 +179,7 @@ export interface PickupItem {
 export interface PickupDetail extends Pickup {
     items: PickupItem[];
     events: PickupEvent[];
+    messages: PickupMessage[];
     phone?: string | null;
     printer: boolean;
     time: number;

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Store pickups in the admin, with a board of their stages, a tracking page per pickup, barcode scanning, tags printed straight to the label printers of the shops and shop accounts limited to their own pickups - [#59](https://github.com/hivesolutions/budy/issues/59)
 * Store pickup tags for 4 x 6 in labels, with Data Matrix codes, the logo of the brand, handling hints and a Portuguese version - [#59](https://github.com/hivesolutions/budy/issues/59)
 * Sync of a single product from Omni on demand, with its images, stock, prices and, optionally, its sizes - [#96](https://github.com/hivesolutions/budy/issues/96)
+* Store pickup notifications by email and SMS, with the pickup code, the store and the deadline, and the log of what was sent to the customer in the admin - [#58](https://github.com/hivesolutions/budy/issues/58)
 
 ### Changed
 

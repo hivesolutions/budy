@@ -68,6 +68,7 @@ const mockPickup = (values: Partial<PickupDetail>): PickupDetail =>
             }
         ],
         events: [{ status: "to_dispatch", timestamp: NOW - 2 * 3600 }],
+        messages: [],
         phone: "+351 912 345 678",
         printer: true,
         time: NOW,
@@ -157,6 +158,10 @@ describe("PickupShowTest", () => {
                     { status: "at_store", timestamp: NOW - 600 },
                     { status: "ready", timestamp: NOW - 60 },
                     { status: "on_hold", timestamp: NOW - 30 }
+                ],
+                messages: [
+                    { name: "pickup.ready", channel: "http", timestamp: NOW },
+                    { name: "pickup.ready", channel: "nexmo", timestamp: NOW }
                 ]
             })
         );
@@ -164,7 +169,7 @@ describe("PickupShowTest", () => {
             events.map((event) => [event.title, event.detail, event.variant])
         ).toEqual([
             ["on hold", undefined, undefined],
-            ["Ready", "The customer got the pickup code by email", "success"],
+            ["Ready", "The pickup code was sent by email and SMS", "success"],
             ["Received at Norte", undefined, "info"],
             ["Dispatched by Sul", "Omni transfer TRF00001", "info"],
             ["Tag printed", "Through Colony Print", undefined],
@@ -188,6 +193,14 @@ describe("PickupShowTest", () => {
             ["Sourced from a shop", undefined],
             ["Waiting for a source", "No shop holds every item"]
         ]);
+
+        // a ready pickup whose customer was not notified, as there's no
+        // event set for it, is told so
+        expect(
+            pickupEvents(
+                mockPickup({ events: [{ status: "ready", timestamp: NOW }] })
+            )[0].detail
+        ).toBe("No notification is set to send the pickup code");
     });
 
     test("test_render", async () => {
@@ -493,7 +506,12 @@ describe("PickupShowTest", () => {
                 stage: "ready",
                 ready_date: NOW - 86400,
                 deadline: NOW + 10 * 86400,
-                notifications: ["pickup.ready", "pickup.custom"]
+                notifications: ["pickup.ready", "pickup.custom"],
+                messages: [
+                    { name: "pickup.ready", channel: "http", timestamp: NOW },
+                    { name: "pickup.ready", channel: "nexmo", timestamp: NOW },
+                    { name: "pickup.custom", channel: "http", timestamp: NOW }
+                ]
             })
         );
         api.actPickup = vi
@@ -512,7 +530,8 @@ describe("PickupShowTest", () => {
             container.querySelector(".pickup-show-deadline")?.textContent
         ).toBe("Collect by 25 Dec · 10 days left");
         expect(section(container, "Notified")).toBe(
-            "Ready, with the codepickup.custom"
+            "Ready, with the codeemail and SMS · 15 Dec, 14:00" +
+                "pickup.customemail · 15 Dec, 14:00"
         );
         expect(milestones(container)[5][0]).toBe("Collectedby 25 Dec");
 
@@ -558,7 +577,15 @@ describe("PickupShowTest", () => {
                 status: "ready",
                 stage: "ready",
                 deadline: NOW + 3600,
-                notifications: ["pickup.ready", "pickup.reminder"]
+                notifications: ["pickup.ready", "pickup.reminder"],
+                messages: [
+                    { name: "pickup.ready", channel: "http", timestamp: NOW },
+                    {
+                        name: "pickup.reminder",
+                        channel: "nexmo",
+                        timestamp: NOW
+                    }
+                ]
             })
         );
         const { container } = await renderShow();
@@ -572,7 +599,8 @@ describe("PickupShowTest", () => {
         });
         expect(api.actPickup).toHaveBeenCalledWith(7, "remind", {});
         expect(section(container, "Notified")).toBe(
-            "Ready, with the codeReminder"
+            "Ready, with the codeemail · 15 Dec, 14:00" +
+                "ReminderSMS · 15 Dec, 14:00"
         );
     });
 

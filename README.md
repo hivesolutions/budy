@@ -96,6 +96,27 @@ The stock and prices come from the `OMNI_BOT_STORE` store. The stock and base pr
 
 Each store is mapped through its meta: `omni_id` (the object ID of its Omni store, used to source and transfer the items of the pickups), `print_node` (the Colony Print node that prints the tags of the parcels it packs), `print_printer` (the printer of the node, its default one when not set) and `code` (the short code of the store, eg: `NSH`, printed big on the tags of the parcels it receives, the number at the start of its name, eg: `09` for `09-NorteShopping`, being printed when not set). An admin account with a `store` in its meta (the ID of a store) is a shop account, that only sees and works the pickups of its store, the ones it hosts and the ones it sends, through a role with only the `admin` token, as an account with every permission (eg: of the admin type) still reaches the pickups of every store through the models of the admin.
 
+The customer of a pickup is notified through the events set in the admin (Events), each with its handler (eg: `http` or `mailme` for the email and `nexmo` for the SMS):
+
+| Event                | Description                                                                                  |
+| -------------------- | -------------------------------------------------------------------------------------------- |
+| **pickup.ready**     | The pickup is ready to be collected at the store, with the pickup code.                      |
+| **pickup.reminder**  | The first reminder of a ready pickup, sent by the Pickup bot (or by hand).                   |
+| **pickup.last_call** | The last reminder of a ready pickup, before it expires, sent by the Pickup bot (or by hand). |
+| **pickup.collected** | The pickup was handed over to the customer.                                                  |
+
+The arguments of an event may use the values of its `params`: `receiver` (the email of the order), `phone` (the mobile number in the billing address of the order, with its dial prefix), `code` (the pickup code), `store` (the name of the store, with neither its number nor accents), `deadline` (the last day to collect the pickup, eg: `02/01/2027`), `order` and `pickup`. A single `pickup.*` event sends the email of all of them, while each SMS has an event of its own, with its `sender`, `receiver` and `text` (eg: the one of `pickup.ready`):
+
+```json
+{
+    "sender": "Loja",
+    "receiver": "{params[phone]}",
+    "text": "A encomenda {params[order][reference]} esta pronta em {params[store]}. Codigo {params[code]}, ate {params[deadline]}."
+}
+```
+
+The text of an SMS should have no accents, as with them it holds 70 characters instead of 160 and is charged as several messages. No SMS is sent to a customer with no mobile number in the order, or with one with no dial prefix in an address out of Portugal.
+
 ### Printing
 
 | Name               | Type  | Description                                                                                                                                                          |

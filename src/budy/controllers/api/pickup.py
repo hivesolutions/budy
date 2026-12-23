@@ -455,9 +455,8 @@ class PickupAPIController(root.RootAPIController):
             for line in pickup.order.lines
         ]
         detail["events"] = pickup.events
-        detail["phone"] = (
-            pickup.order.account.phone_number if pickup.order.account else None
-        )
+        detail["messages"] = pickup.messages or []
+        detail["phone"] = pickup.phone
         detail["printer"] = bool(pickup.packer and pickup.packer.print_node)
         detail["time"] = time.time()
         return detail
