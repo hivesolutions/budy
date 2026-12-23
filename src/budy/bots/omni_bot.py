@@ -46,6 +46,11 @@ ATTEMPTS = 5
 import an order into Omni, after which its automatic import is
 given up, leaving it to be imported by hand """
 
+FAILURES = 5
+""" The maximum number of products (or sub products) in a row that
+may fail to be retrieved from Omni, being skipped until the next run,
+after which the run is stopped, as Omni is most likely unavailable """
+
 
 class OmniBot(base.Bot):
     def __init__(self, *args, **kwargs):
@@ -108,6 +113,7 @@ class OmniBot(base.Bot):
 
         api = self.get_api()
         offset = 0
+        failures = 0
 
         while True:
             kwargs = {
@@ -129,9 +135,21 @@ class OmniBot(base.Bot):
                 is_valid = is_product or is_sub_product
                 if not is_valid:
                     continue
-                inventory_line, inventory_lines = self.get_inventory_lines(
-                    merchandise["object_id"]
-                )
+                object_id = merchandise["object_id"]
+                try:
+                    inventory_line, inventory_lines = self.get_inventory_lines(
+                        object_id
+                    )
+                except Exception as exception:
+                    failures += 1
+                    if failures >= FAILURES:
+                        raise
+                    self.logger.warn(
+                        "Problem retrieving merchandise %d - %s ..."
+                        % (object_id, exception)
+                    )
+                    continue
+                failures = 0
                 if is_product:
                     self.sync_product_safe(
                         merchandise,
@@ -157,6 +175,8 @@ class OmniBot(base.Bot):
 
         self.logger.info("Syncing %d products in database ..." % len(products))
 
+        failures = 0
+
         for product in products:
             object_id = product.meta.get("object_id", None)
             if not object_id:
@@ -166,6 +186,15 @@ class OmniBot(base.Bot):
                 merchandise = api.get_product(object_id)
             except self.get_exception():
                 continue
+            except Exception as exception:
+                failures += 1
+                if failures >= FAILURES:
+                    raise
+                self.logger.warn(
+                    "Problem retrieving product %d - %s ..." % (object_id, exception)
+                )
+                continue
+            failures = 0
             if not merchandise:
                 continue
             merchandise.pop("stock_on_hand", None)
@@ -183,6 +212,8 @@ class OmniBot(base.Bot):
 
         self.logger.info("Syncing %d measurements in database ..." % len(measurements))
 
+        failures = 0
+
         for measurement in measurements:
             object_id = measurement.meta.get("object_id", None)
             if not object_id:
@@ -192,6 +223,16 @@ class OmniBot(base.Bot):
                 merchandise = api.get_sub_product(object_id)
             except self.get_exception():
                 continue
+            except Exception as exception:
+                failures += 1
+                if failures >= FAILURES:
+                    raise
+                self.logger.warn(
+                    "Problem retrieving sub product %d - %s ..."
+                    % (object_id, exception)
+                )
+                continue
+            failures = 0
             if not merchandise:
                 continue
             merchandise.pop("stock_on_hand", None)
