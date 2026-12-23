@@ -53,9 +53,10 @@ class SchedulerTest(unittest.TestCase):
         scheduler.omni_bot.tick_import = lambda: calls.append("import")
         scheduler.tracking_bot.tick = lambda: calls.append("tracking")
         scheduler.pickup_bot.tick = lambda: calls.append("pickup")
+        scheduler.review_bot.tick = lambda: calls.append("review")
         scheduler.tick()
 
-        self.assertEqual(calls, ["omni", "tracking", "pickup"])
+        self.assertEqual(calls, ["omni", "tracking", "pickup", "review"])
 
     def test_tick_failure(self):
         calls = []
@@ -69,9 +70,10 @@ class SchedulerTest(unittest.TestCase):
         scheduler.omni_bot.tick = tick_failure
         scheduler.tracking_bot.tick = lambda: calls.append("tracking")
         scheduler.pickup_bot.tick = lambda: calls.append("pickup")
+        scheduler.review_bot.tick = lambda: calls.append("review")
         scheduler.tick()
 
-        self.assertEqual(calls, ["tracking", "pickup"])
+        self.assertEqual(calls, ["tracking", "pickup", "review"])
 
 
 class ImportSchedulerTest(unittest.TestCase):

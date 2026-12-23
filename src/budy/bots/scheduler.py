@@ -32,6 +32,7 @@ import appier
 
 from . import omni_bot
 from . import pickup_bot
+from . import review_bot
 from . import tracking_bot
 
 LOOP_TIMEOUT = 30.0
@@ -53,6 +54,7 @@ class Scheduler(appier.Scheduler):
         self.omni_bot = omni_bot.OmniBot(owner=owner, **kwargs)
         self.tracking_bot = tracking_bot.TrackingBot(owner=owner, **kwargs)
         self.pickup_bot = pickup_bot.PickupBot(owner=owner, **kwargs)
+        self.review_bot = review_bot.ReviewBot(owner=owner, **kwargs)
 
     def tick(self):
         appier.Scheduler.tick(self)
@@ -60,7 +62,7 @@ class Scheduler(appier.Scheduler):
         # ticks every bot on its own, so that the failure of a bot (eg: the
         # Omni bot with Omni unreachable) doesn't keep the following ones
         # (eg: the reminders and expiry of the pickups) from running
-        for bot in (self.omni_bot, self.tracking_bot, self.pickup_bot):
+        for bot in (self.omni_bot, self.tracking_bot, self.pickup_bot, self.review_bot):
             try:
                 bot.tick()
             except Exception as exception:

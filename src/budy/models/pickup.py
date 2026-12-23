@@ -632,7 +632,7 @@ class Pickup(base.BudyBase):
         self._set_status("collected")
         self.save()
         order = self.order.reload()
-        if order.status == "sent":
+        if order.status in ("ready", "sent"):
             order.mark_received_s()
         self.notify_s("pickup.collected")
 

@@ -35,6 +35,7 @@ import logging
 import unittest
 
 import appier
+import appier_extras
 
 import budy
 
@@ -1330,6 +1331,133 @@ class OrderTest(unittest.TestCase):
             appier.AssertionError, lambda: order.verify_store_account(account)
         )
 
+    def test_wait_payment_s(self):
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, quantity_hand=5.0
+        )
+        product.save()
+
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
+
+        def create_order():
+            order = budy.Order()
+            order.save()
+
+            order_line = budy.OrderLine(quantity=1.0)
+            order_line.product = product
+            order_line.save()
+            order.add_line_s(order_line)
+
+            order.shipping_address = address
+            order.billing_address = address
+            order.email = "username@email.com"
+            order.save()
+            return order
+
+        order = create_order()
+        order.wait_payment_s()
+
+        self.assertEqual(order.status, "waiting_payment")
+        self.assertEqual(order.reload().notifications, [])
+
+        order = create_order()
+        order.wait_payment_s(notify=True)
+
+        self.assertEqual(order.status, "waiting_payment")
+        self.assertEqual(
+            order.reload().notifications, ["order.created", "order.waiting_payment"]
+        )
+
+        # a failure in the event of the creation of the order (eg: a badly
+        # configured one) doesn't keep the one of its payment from being sent
+        event = appier_extras.admin.Event(name="order.created", handler="invalid")
+        event.save()
+
+        order = create_order()
+        order.wait_payment_s(notify=True)
+
+        self.assertEqual(order.status, "waiting_payment")
+        self.assertEqual(order.reload().notifications, ["order.waiting_payment"])
+
+    def test_pay_s(self):
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, quantity_hand=5.0
+        )
+        product.save()
+
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
+
+        def create_order():
+            order = budy.Order()
+            order.save()
+
+            order_line = budy.OrderLine(quantity=1.0)
+            order_line.product = product
+            order_line.save()
+            order.add_line_s(order_line)
+
+            order.shipping_address = address
+            order.billing_address = address
+            order.email = "username@email.com"
+            order.save()
+            return order
+
+        order = create_order()
+        order.pay_s(payment_data=dict(type="simple"), strict=False)
+
+        self.assertEqual(order.status, "waiting_payment")
+        self.assertEqual(order.reload().notifications, [])
+
+        order = create_order()
+        order.pay_s(payment_data=dict(type="simple"), strict=False, notify=True)
+
+        self.assertEqual(order.status, "waiting_payment")
+        self.assertEqual(
+            order.reload().notifications, ["order.created", "order.waiting_payment"]
+        )
+
+        # verifies that the order is only notified as created once, even
+        # if it's notified again (eg: by an operation that is repeated)
+        order.mark_paid_s()
+        order.notify_once_s(name="order.created")
+        order.notify_s()
+
+        self.assertEqual(
+            order.reload().notifications,
+            ["order.created", "order.waiting_payment", "order.paid"],
+        )
+
+        # a failure in the event of the creation of the order (eg: a badly
+        # configured one) doesn't keep the one of its payment from being sent,
+        # being notified by the next operation once the event is fixed
+        event = appier_extras.admin.Event(name="order.created", handler="invalid")
+        event.save()
+
+        order = create_order()
+        order.pay_s(payment_data=dict(type="simple"), strict=False, notify=True)
+
+        self.assertEqual(order.status, "waiting_payment")
+        self.assertEqual(order.reload().notifications, ["order.waiting_payment"])
+
+        event.delete()
+        order.pay_s(payment_data=dict(type="simple"), strict=False, notify=True)
+
+        self.assertEqual(
+            order.reload().notifications, ["order.waiting_payment", "order.created"]
+        )
+
     def test_notify_s(self):
         product = budy.Product(
             short_description="product", gender="Male", price=10.0, quantity_hand=5.0
@@ -1383,6 +1511,131 @@ class OrderTest(unittest.TestCase):
         order.notify_s()
 
         self.assertEqual(order.reload().notifications, ["order.paid", "order.invoiced"])
+
+    def test_notify_once_s(self):
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, quantity_hand=5.0
+        )
+        product.save()
+
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
+
+        def create_order():
+            order = budy.Order()
+            order.save()
+
+            order_line = budy.OrderLine(quantity=1.0)
+            order_line.product = product
+            order_line.save()
+            order.add_line_s(order_line)
+
+            order.shipping_address = address
+            order.billing_address = address
+            order.email = "username@email.com"
+            order.save()
+            return order
+
+        order = create_order()
+        order.pay_s(payment_data=dict(type="simple"), strict=False)
+
+        result = order.notify_once_s()
+
+        self.assertEqual(result, True)
+        self.assertEqual(order.reload().notifications, ["order.waiting_payment"])
+
+        result = order.notify_once_s()
+
+        self.assertEqual(result, False)
+        self.assertEqual(order.reload().notifications, ["order.waiting_payment"])
+
+        result = order.notify_once_s(name="order.review")
+
+        self.assertEqual(result, True)
+        self.assertEqual(
+            order.reload().notifications, ["order.waiting_payment", "order.review"]
+        )
+
+        # an event already notified through another instance of the order is
+        # not notified again, the notifications of both of them being kept
+        other = order.reload()
+        order.notify_once_s(name="order.created")
+        result = other.notify_once_s(name="order.created")
+
+        self.assertEqual(result, False)
+        self.assertEqual(
+            order.reload().notifications,
+            ["order.waiting_payment", "order.review", "order.created"],
+        )
+        self.assertEqual(other.notifications, order.notifications)
+
+        # an event that fails to be notified is not recorded, being notified
+        # when the operation is repeated
+        event = appier_extras.admin.Event(name="order.ready", handler="invalid")
+        event.save()
+
+        order = create_order()
+
+        self.assertRaises(
+            AttributeError, lambda: order.notify_once_s(name="order.ready")
+        )
+        self.assertEqual(order.reload().notifications, [])
+
+        event.delete()
+        result = order.notify_once_s(name="order.ready")
+
+        self.assertEqual(result, True)
+        self.assertEqual(order.reload().notifications, ["order.ready"])
+
+    def test_notify_once_s_lock(self):
+        if not budy.Order._is_mongo():
+            self.skipTest("The lock of the notifications needs MongoDB")
+
+        order = budy.Order()
+        order.save()
+        other = order.reload()
+
+        calls = []
+        errors = []
+
+        def notify_g(cls, name, *args, **kwargs):
+            # notifies the same event through another instance of the order
+            # (eg: the Review bot of another instance of the app) while it's
+            # still being notified by the first one
+            calls.append(name)
+            try:
+                other.notify_once_s(name="order.review")
+            except appier.OperationalError as exception:
+                errors.append(exception)
+
+        notify_g_base = appier_extras.admin.Event.__dict__["notify_g"]
+        appier_extras.admin.Event.notify_g = classmethod(notify_g)
+        try:
+            result = order.notify_once_s(name="order.review")
+
+            self.assertEqual(result, True)
+            self.assertEqual(calls, ["order.review"])
+            self.assertEqual([error.code for error in errors], [409])
+            self.assertEqual(order.reload().notify_lock, 0.0)
+            self.assertEqual(other.notify_once_s(name="order.review"), False)
+            self.assertEqual(calls, ["order.review"])
+        finally:
+            appier_extras.admin.Event.notify_g = notify_g_base
+
+        # a stale lock (eg: as the process that held it was killed) is taken
+        # by another notification
+        order._set_fields(
+            notify_lock=time.time() - budy.models.order.NOTIFY_TIMEOUT - 1.0
+        )
+        result = order.notify_once_s(name="order.created")
+
+        self.assertEqual(result, True)
+        self.assertEqual(order.reload().notify_lock, 0.0)
 
     def test_mark_paid_s(self):
         product = budy.Product(
@@ -1548,6 +1801,162 @@ class OrderTest(unittest.TestCase):
             self.assertEqual(budy.Pickup.count(order=order.id), 0)
         finally:
             appier.conf_r("PICKUP_ENABLED")
+
+    def test_mark_ready_s(self):
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, quantity_hand=5.0
+        )
+        product.save()
+
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
+
+        def create_order():
+            order = budy.Order()
+            order.save()
+
+            order_line = budy.OrderLine(quantity=1.0)
+            order_line.product = product
+            order_line.save()
+            order.add_line_s(order_line)
+
+            order.shipping_address = address
+            order.billing_address = address
+            order.email = "username@email.com"
+            order.save()
+            return order
+
+        store = budy.Store(name="store", address=address)
+        store.save()
+
+        order = create_order()
+        order.pay_s(payment_data=dict(type="simple"), strict=False)
+
+        self.assertRaises(appier.AssertionError, order.mark_ready_s)
+
+        order.mark_paid_s()
+
+        self.assertRaises(appier.AssertionError, order.mark_ready_s)
+        self.assertEqual(order.reload().notifications, [])
+
+        order.store = store
+        order.omni_pending = True
+        order.save()
+
+        self.assertRaises(appier.AssertionError, order.mark_ready_s)
+
+        order.omni_pending = False
+        order.save()
+        order.mark_ready_s()
+
+        self.assertEqual(order.status, "ready")
+        self.assertEqual(order.reload().status, "ready")
+        self.assertEqual(order.reload().notifications, ["order.ready"])
+
+        self.assertRaises(appier.AssertionError, order.mark_ready_s)
+        self.assertEqual(order.reload().notifications, ["order.ready"])
+
+        order = create_order()
+        order.store = store
+        order.save()
+        order.pay_s(payment_data=dict(type="simple"), strict=False)
+        order.mark_paid_s()
+        order.mark_invoiced_s()
+        order.mark_ready_s()
+
+        self.assertEqual(order.status, "ready")
+
+        order.mark_received_s()
+
+        self.assertEqual(order.status, "received")
+        self.assertEqual(order.reload().notifications, ["order.ready"])
+
+        order = create_order()
+        order.store = store
+        order.save()
+        order.pay_s(payment_data=dict(type="simple"), strict=False)
+        order.mark_paid_s()
+        order.mark_sent_s()
+
+        self.assertRaises(appier.AssertionError, order.mark_ready_s)
+
+        # an order whose event fails to be notified is ready, the operation
+        # being repeated (only) until the event is notified
+        event = appier_extras.admin.Event(name="order.ready", handler="invalid")
+        event.save()
+
+        order = create_order()
+        order.store = store
+        order.save()
+        order.pay_s(payment_data=dict(type="simple"), strict=False)
+        order.mark_paid_s()
+
+        self.assertRaises(AttributeError, order.mark_ready_s)
+
+        order = order.reload()
+        self.assertEqual(order.status, "ready")
+        self.assertEqual(order.notifications, [])
+
+        event.delete()
+        order.mark_ready_s()
+
+        self.assertEqual(order.reload().status, "ready")
+        self.assertEqual(order.reload().notifications, ["order.ready"])
+        self.assertRaises(appier.AssertionError, order.mark_ready_s)
+
+    def test_mark_received_s(self):
+        product = budy.Product(
+            short_description="product", gender="Male", price=10.0, quantity_hand=5.0
+        )
+        product.save()
+
+        address = budy.Address(
+            first_name="first name",
+            last_name="last name",
+            address="address",
+            city="city",
+        )
+        address.save()
+
+        def create_order():
+            order = budy.Order()
+            order.save()
+
+            order_line = budy.OrderLine(quantity=1.0)
+            order_line.product = product
+            order_line.save()
+            order.add_line_s(order_line)
+
+            order.shipping_address = address
+            order.billing_address = address
+            order.email = "username@email.com"
+            order.save()
+            return order
+
+        order = create_order()
+        order.pay_s(payment_data=dict(type="simple"), strict=False)
+        order.mark_paid_s()
+
+        self.assertRaises(appier.AssertionError, order.mark_received_s)
+        self.assertEqual(order.received_date, None)
+
+        order.mark_sent_s()
+        before = int(time.time())
+        order.mark_received_s()
+
+        self.assertEqual(order.status, "received")
+        self.assertTrue(order.received_date >= before)
+        self.assertTrue(order.received_date <= int(time.time()))
+        self.assertEqual(order.reload().received_date, order.received_date)
+
+        order.mark_completed_s()
+
+        self.assertEqual(order.status, "completed")
 
     def test_mark_canceled_s(self):
         product = budy.Product(
