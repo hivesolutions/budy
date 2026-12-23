@@ -261,6 +261,16 @@ class Product(base.BudyBase):
         sync of the complete catalogue with data read before it""",
     )
 
+    omni_sync_measurements = appier.field(
+        type=float,
+        initial=0.0,
+        safe=True,
+        private=True,
+        observations="""The time of the last sync of the measurements
+        of the product from Omni run by hand, as they are an option
+        of the sync of the product""",
+    )
+
     @classmethod
     def validate(cls):
         return super(Product, cls).validate() + [
@@ -278,6 +288,15 @@ class Product(base.BudyBase):
             appier.not_empty("category_s"),
             appier.not_empty("collection_s"),
         ]
+
+    @classmethod
+    def create_names(cls):
+        # removes the fields that control the sync from Omni, as the form of the
+        # admin would otherwise set them to the values of when it was opened
+        names = super(Product, cls).create_names()
+        for name in ("omni_lock", "omni_sync", "omni_sync_measurements"):
+            names.remove(name)
+        return names
 
     @classmethod
     def list_names(cls):

@@ -311,6 +311,46 @@ class OmniBotTest(unittest.TestCase):
 
         self.assertEqual(product.short_description, "changed")
 
+    def test_sync_products_db(self):
+        api, catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+        bot.sync_products_store()
+
+        # a product synced by hand while its data is being retrieved is not
+        # overwritten with the (older) data of that retrieval
+        self._race(bot, "get_product", "P1")
+        catalogue["products"][100]["name"] = "older"
+        bot.sync_products_db()
+
+        product = budy.Product.get(product_id="P1")
+
+        self.assertEqual(product.short_description, "by hand")
+
+        catalogue["products"][100]["name"] = "changed"
+        bot.sync_products_db()
+
+        self.assertEqual(product.reload().short_description, "changed")
+
+    def test_sync_measurements_db(self):
+        api, catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+        bot.sync_products_store()
+
+        # the same applies to the measurements of a product synced by hand
+        # while the data of one of them is being retrieved
+        self._race(bot, "get_sub_product", "P1")
+        catalogue["sub_products"][200]["weight"] = 2.0
+        bot.sync_measurements_db()
+
+        measurement = budy.Measurement.get(value=10)
+
+        self.assertEqual(measurement.weight, 3.0)
+
+        catalogue["sub_products"][200]["weight"] = 4.0
+        bot.sync_measurements_db()
+
+        self.assertEqual(measurement.reload().weight, 4.0)
+
     def test_fix_products_db(self):
         api, _catalogue = self._build_catalogue()
         bot = self._build_bot(api)
@@ -385,6 +425,80 @@ class OmniBotTest(unittest.TestCase):
         self.assertEqual(len(measurements), 1)
         self.assertEqual(budy.Measurement.count(), 0)
 
+    def test_fix_measurements_db_locked(self):
+        if not budy.Product._is_mongo():
+            self.skipTest("The lock of the syncs needs MongoDB")
+
+        api, _catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+        bot.sync_products_store()
+
+        # the measurements of a product being synced by hand are skipped, being
+        # fixed once its lock is released
+        fixed = []
+        product = budy.Product.get(product_id="P1")
+        product._lock_omni()
+        fix_s = budy.Measurement.fix_s
+        budy.Measurement.fix_s = lambda self: fixed.append(self.value)
+        try:
+            bot.fix_measurements_db()
+
+            self.assertEqual(fixed, [])
+            self.assertEqual(self._get_lock("P1"), product.omni_lock)
+
+            product._unlock_omni()
+            bot.fix_measurements_db()
+        finally:
+            budy.Measurement.fix_s = fix_s
+
+        self.assertEqual(fixed, [10])
+        self.assertEqual(self._get_lock("P1"), 0.0)
+
+    def test_gc_measurements_db(self):
+        api, _catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+        bot.sync_products_store()
+
+        # a duplicated measurement is removed from the current values of its
+        # product, the same way as one with no product to be locked
+        product = budy.Product.get(product_id="P1")
+        duplicated = self._create_duplicated(product)
+        orphan = self._create_duplicated(product, orphan=True)
+        product = product.reload()
+        product.short_description = "by hand"
+        product.save()
+        bot.gc_measurements_db()
+        product = product.reload()
+
+        self.assertEqual(budy.Measurement.count(), 1)
+        self.assertEqual(duplicated.exists(), False)
+        self.assertEqual(orphan.exists(), False)
+        self.assertEqual(len(product.measurements), 1)
+        self.assertEqual(product.short_description, "by hand")
+        self.assertEqual(self._get_lock("P1") or 0.0, 0.0)
+
+    def test_gc_measurements_db_locked(self):
+        if not budy.Product._is_mongo():
+            self.skipTest("The lock of the syncs needs MongoDB")
+
+        api, _catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+        bot.sync_products_store()
+
+        # a duplicated measurement of a product being synced by hand is kept
+        # until the next run
+        product = budy.Product.get(product_id="P1")
+        duplicated = self._create_duplicated(product)
+        product._lock_omni()
+        bot.gc_measurements_db()
+
+        self.assertEqual(duplicated.exists(), True)
+
+        product._unlock_omni()
+        bot.gc_measurements_db()
+
+        self.assertEqual(duplicated.exists(), False)
+
     def test_sync_product_single(self):
         api, catalogue = self._build_catalogue()
         bot = self._build_bot(api)
@@ -419,6 +533,13 @@ class OmniBotTest(unittest.TestCase):
         self.assertEqual(other.short_description, "other")
         self.assertEqual(other.quantity_hand, 5.0)
         self.assertEqual(set(catalogue["calls"]), set([100, 200]))
+
+        # the time of the sync is the one of its end, as data was retrieved
+        # until then, and is also the one of the sync of the measurements
+        product_r = product.reload(rules=False)
+
+        self.assertEqual(product_r.omni_sync >= catalogue["time"], True)
+        self.assertEqual(product_r.omni_sync_measurements, product_r.omni_sync)
 
         # the lock is released at the end of the sync, that may be repeated
         # with the same result
@@ -463,6 +584,19 @@ class OmniBotTest(unittest.TestCase):
         self.assertEqual(product.price, 20.0)
         self.assertEqual(product.measurements[0].quantity_hand, 5.0)
         self.assertEqual(set(catalogue["calls"]), set([100]))
+
+        # as they were not synced, the sync of the catalogue that was already
+        # running still syncs them, while skipping the product
+        merchandise = dict(catalogue["sub_products"][200], stock_on_hand=8.0)
+        product_r = product.reload(rules=False)
+        timestamp = product_r.omni_sync
+        catalogue["products"][100]["name"] = "older"
+        bot.sync_product_safe(catalogue["products"][100], timestamp=timestamp)
+        bot.sync_sub_product_safe(merchandise, timestamp=timestamp)
+        product = product.reload()
+
+        self.assertEqual(product.short_description, "changed")
+        self.assertEqual(product.measurements[0].quantity_hand, 8.0)
 
         # a product with no measurements gets the ones of the store
         product = budy.Product.get(product_id="P2")
@@ -528,9 +662,110 @@ class OmniBotTest(unittest.TestCase):
         self.assertEqual(self._get_lock("P1") or 0.0, 0.0)
 
         catalogue["sub_products"][200] = sub_product
+
+        # the same happens with a failure in the retrieval of an image
+        info_media_entity = api["info_media_entity"]
+        api["info_media_entity"] = lambda *args, **kwargs: self._fail()
+
+        self.assertRaises(
+            appier.OperationalError, lambda: bot.sync_product_single(product)
+        )
+        self.assertEqual(product.reload().short_description, "product")
+
+        api["info_media_entity"] = info_media_entity
         bot.sync_product_single(product)
 
         self.assertEqual(product.reload().short_description, "changed")
+
+    def test_sync_product_single_measurement(self):
+        api, catalogue = self._build_catalogue()
+        bot = self._build_bot(api)
+        bot.sync_products_store()
+
+        # a measurement whose code changed in Omni is refused, as it would be
+        # created again with the new code and its stock counted twice, and so
+        # is one moved to another product, that would be changed by the sync
+        product = budy.Product.get(product_id="P1")
+        catalogue["products"][100]["name"] = "changed"
+        sub_product = dict(catalogue["sub_products"][200])
+        for values in (
+            dict(company_product_code="P1-11"),
+            dict(product=catalogue["products"][101], company_product_code="P2-10"),
+            dict(product=catalogue["products"][101]),
+        ):
+            catalogue["sub_products"][200] = dict(sub_product, **values)
+
+            try:
+                bot.sync_product_single(product)
+            except appier.OperationalError as exception:
+                self.assertEqual(exception.code, 409)
+            else:
+                self.fail("sync of a changed measurement not refused")
+
+            product = product.reload()
+
+            self.assertEqual(product.short_description, "product")
+            self.assertEqual(product.quantity_hand, 5.0)
+            self.assertEqual(budy.Measurement.count(), 1)
+
+        self.assertEqual(self._get_lock("P1") or 0.0, 0.0)
+
+        # one that no longer exists (still referenced by the product) doesn't
+        # keep the product and the remaining ones from being synced
+        catalogue["sub_products"][200] = sub_product
+        measurement = budy.Measurement(
+            name="size", value=99, quantity_hand=3.0, price=30.0, product=product
+        )
+        measurement.save()
+        product.measurements.append(measurement)
+        product.save()
+        measurement._get_store().remove({"_id": measurement._id})
+        bot.sync_product_single(product.reload())
+        product = product.reload()
+
+        self.assertEqual(product.short_description, "changed")
+        self.assertEqual(product.quantity_hand, 5.0)
+
+    def test_sync_product_single_failure(self):
+        api, catalogue = self._build_catalogue()
+        catalogue["sub_products"][201] = dict(
+            catalogue["sub_products"][200],
+            object_id=201,
+            company_product_code="P1-12",
+        )
+        catalogue["store"][201] = dict(catalogue["store"][200])
+        bot = self._build_bot(api)
+        bot.sync_products_store()
+
+        product = budy.Product.get(product_id="P1")
+
+        self.assertEqual(product.quantity_hand, 10.0)
+
+        # a failure halfway through the measurements is raised, with the stock
+        # of the product being the one of its (partly synced) measurements and
+        # the data already changed not overwritten with an older one
+        for merchandise in catalogue["store"].values():
+            merchandise["stock_on_hand"] = 8.0
+        sync_sub_product = bot.sync_sub_product
+
+        def sync_sub_product_failure(merchandise, **kwargs):
+            if merchandise["object_id"] == 201:
+                self._fail()
+            sync_sub_product(merchandise, **kwargs)
+
+        bot.sync_sub_product = sync_sub_product_failure
+        timestamp = time.time()
+
+        self.assertRaises(
+            appier.OperationalError, lambda: bot.sync_product_single(product)
+        )
+
+        product = product.reload(rules=False)
+
+        self.assertEqual(product.quantity_hand, 13.0)
+        self.assertEqual(product.omni_sync >= timestamp, True)
+        self.assertEqual(product.omni_sync_measurements >= timestamp, True)
+        self.assertEqual(self._get_lock("P1") or 0.0, 0.0)
 
     def test_sync_product_single_locked(self):
         if not budy.Product._is_mongo():
@@ -593,16 +828,43 @@ class OmniBotTest(unittest.TestCase):
 
         # data retrieved before the last sync by hand of the product is not
         # used, while the one retrieved after it is
+        messages = []
         merchandise["name"] = "newer"
         product = budy.Product.get(product_id="P2")
         product._set_fields(omni_sync=100.0)
+        bot.owner = appier.MockObject(
+            logger=appier.MockObject(
+                info=lambda message: messages.append(("info", message)),
+                warn=lambda message: messages.append(("warn", message)),
+            )
+        )
         bot.sync_product_safe(merchandise, timestamp=100.0)
 
         self.assertEqual(product.reload().short_description, "changed")
+        self.assertEqual(
+            messages,
+            [
+                (
+                    "info",
+                    "Skipping product 101 - Product synced by hand in the meantime ...",
+                )
+            ],
+        )
 
         bot.sync_product_safe(merchandise, timestamp=101.0)
 
         self.assertEqual(product.reload().short_description, "newer")
+
+        # a conflict that is not the one of the lock (eg: of a request) is not
+        # taken for it, being logged as any other problem
+        def info_media_entity_conflict(*args, **kwargs):
+            raise appier.HTTPError(None, code=409, message="Conflict")
+
+        del messages[:]
+        api["info_media_entity"] = info_media_entity_conflict
+        bot.sync_product_safe(merchandise)
+
+        self.assertEqual(messages[0][0], "warn")
 
     def test_sync_product_safe_locked(self):
         if not budy.Product._is_mongo():
@@ -680,7 +942,7 @@ class OmniBotTest(unittest.TestCase):
         # used for its measurements, while the one retrieved after it is
         merchandise = dict(catalogue["sub_products"][200], stock_on_hand=8.0)
         product = budy.Product.get(product_id="P1")
-        product._set_fields(omni_sync=100.0)
+        product._set_fields(omni_sync_measurements=100.0)
         bot.sync_sub_product_safe(merchandise, timestamp=100.0)
 
         self.assertEqual(product.reload().measurements[0].quantity_hand, 5.0)
@@ -779,6 +1041,27 @@ class OmniBotTest(unittest.TestCase):
 
         self.assertEqual(self._get_lock("P1") or 0.0, 0.0)
 
+        # a sync by hand that ends right before the lock is taken is noticed,
+        # as its time is only verified once the product is locked
+        timestamp = time.time()
+        product._set_fields(omni_sync=0.0)
+        _lock_omni = budy.Product._lock_omni
+
+        def _lock_omni_race(self):
+            self._set_fields(omni_sync=timestamp + 1.0)
+            _lock_omni(self)
+
+        budy.Product._lock_omni = _lock_omni_race
+        try:
+            self.assertRaises(
+                appier.OperationalError,
+                lambda: bot.lock_product("P1", timestamp=timestamp),
+            )
+        finally:
+            budy.Product._lock_omni = _lock_omni
+
+        self.assertEqual(self._get_lock("P1") or 0.0, 0.0)
+
     def test_get_threshold(self):
         bot = budy.OmniBot(owner=self.app)
         bot.api, _payloads, _invoices, _slips = self._build_api(threshold="1000.50")
@@ -831,6 +1114,23 @@ class OmniBotTest(unittest.TestCase):
             )
             media.save()
         return dict(object_id=object_id, modify_date=1, dimensions="original")
+
+    def _create_duplicated(self, product, orphan=False):
+        # creates a measurement with the same Omni identifier of the one of the
+        # product, being the oldest one, that is removed from its product (in
+        # the data source, as it's not valid without one) if it's an orphan
+        measurement = budy.Measurement(
+            name="size", value=99, quantity_hand=3.0, price=30.0, product=product
+        )
+        measurement.meta = dict(object_id=200, modify_date=0)
+        measurement.save()
+        if orphan:
+            store = measurement._get_store()
+            store.update({"_id": measurement._id}, {"$set": dict(product=None)})
+        else:
+            product.measurements.append(measurement)
+            product.save()
+        return measurement
 
     def _create_order(self, product):
         address = budy.Address(
@@ -901,6 +1201,7 @@ class OmniBotTest(unittest.TestCase):
 
         def get_entity(name, object_id):
             catalogue["calls"].append(object_id)
+            catalogue["time"] = time.time()
             if not object_id in catalogue[name]:
                 self._fail()
             return dict(catalogue[name][object_id])
@@ -951,6 +1252,27 @@ class OmniBotTest(unittest.TestCase):
             ),
         )
         return api, catalogue
+
+    def _race(self, bot, name, product_id):
+        # syncs the product by hand, with newer data, while the next request of
+        # the provided method is running, once its (older) result is ready
+        method = bot.api[name]
+
+        def method_race(object_id):
+            result = method(object_id)
+            bot.api[name] = method
+            product = budy.Product.get(product_id=product_id)
+            entity = method(object_id)
+            values = dict(entity, name="by hand", weight=3.0)
+            bot.api[name] = lambda object_id: dict(values)
+            bot.store, store = None, bot.store
+            try:
+                bot.sync_product_single(product)
+            finally:
+                bot.api[name], bot.store = method, store
+            return result
+
+        bot.api[name] = method_race
 
     def _get_lock(self, product_id):
         product = budy.Product.get(product_id=product_id, rules=False)

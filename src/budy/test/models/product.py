@@ -46,6 +46,15 @@ class ProductTest(unittest.TestCase):
         adapter = appier.get_adapter()
         adapter.drop_db()
 
+    def test_create_names(self):
+        # the fields that control the sync from Omni are not part of the forms
+        # of the admin, that would set them to the values of when it was opened
+        for names in (budy.Product.create_names(), budy.Product.update_names()):
+            self.assertEqual("short_description" in names, True)
+            self.assertEqual("omni_lock" in names, False)
+            self.assertEqual("omni_sync" in names, False)
+            self.assertEqual("omni_sync_measurements" in names, False)
+
     def test_add_remove_images(self):
         file = appier.typesf.ImageFile(dict(name="name", data="data", mime="mime"))
 
