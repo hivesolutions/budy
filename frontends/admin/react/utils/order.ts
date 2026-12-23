@@ -44,7 +44,7 @@ export const ORDER_TABS: OrderTabInfo[] = [
     {
         value: "pickup",
         label: "Store pickup",
-        filters: ["status:in:invoiced;sent", "store:not_null"]
+        filters: ["status:in:invoiced;ready;sent", "store:not_null"]
     },
     {
         value: "omni",
@@ -76,6 +76,7 @@ export const ORDER_STATUS = new Map<string, [string, Variant]>([
     ["waiting_payment", ["Waiting payment", "warning"]],
     ["paid", ["Paid", "info"]],
     ["invoiced", ["Invoiced", "info"]],
+    ["ready", ["Ready", "info"]],
     ["sent", ["Sent", "info"]],
     ["received", ["Received", "success"]],
     ["completed", ["Completed", "success"]],
@@ -146,6 +147,8 @@ export const orderFulfilment = (order: Order): [string, Variant] | null => {
             return null;
         case "paid":
             return ["Unfulfilled", "warning"];
+        case "ready":
+            return ["Ready for pickup", "info"];
         case "sent":
             return [pickup ? "Ready for pickup" : "Sent", "info"];
         case "received":

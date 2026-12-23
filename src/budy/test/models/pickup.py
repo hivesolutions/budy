@@ -689,6 +689,26 @@ class PickupTest(unittest.TestCase):
 
         self.assertRaises(appier.AssertionError, pickup.confirm_s, code)
 
+    def test_confirm_order_ready(self):
+        norte = self._create_store("norte", 10)
+        product = self._create_product(100, {10: 1})
+        order = self._create_order(norte, [(product, 1.0)])
+
+        # an order marked as ready by hand, before its pickup, is still
+        # marked as received by the hand-over
+        pickup = budy.Pickup.create_s(order)
+        order.mark_ready_s()
+        pickup.mark_ready_s()
+
+        self.assertEqual(budy.Order.get(id=order.id).status, "ready")
+
+        pickup.confirm_s(self._code(pickup))
+        order = budy.Order.get(id=order.id)
+
+        self.assertEqual(budy.Pickup.get(id=pickup.id).status, "collected")
+        self.assertEqual(order.status, "received")
+        self.assertNotEqual(order.received_date, None)
+
     def test_confirm_canceled(self):
         pickup = self._create_ready()
 

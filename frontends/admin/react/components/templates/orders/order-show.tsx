@@ -54,6 +54,7 @@ const FULFILMENT_TITLES = new Map<string, [string, string?]>([
     ["waiting_payment", ["Waiting payment"]],
     ["paid", ["Unfulfilled"]],
     ["invoiced", ["Invoiced, to send"]],
+    ["ready", ["Ready for pickup"]],
     ["sent", ["Sent", "Ready for pickup"]],
     ["received", ["Delivered", "Picked up"]],
     ["completed", ["Completed"]],

@@ -77,7 +77,7 @@ describe("OrderTest", () => {
             "store:is_null"
         ]);
         expect(findOrderTab("pickup").filters).toEqual([
-            "status:in:invoiced;sent",
+            "status:in:invoiced;ready;sent",
             "store:not_null"
         ]);
         expect(findOrderTab(null).value).toBe("all");
@@ -90,6 +90,7 @@ describe("OrderTest", () => {
             "Waiting payment",
             "warning"
         ]);
+        expect(formatOrderStatus("ready")).toEqual(["Ready", "info"]);
         expect(formatOrderStatus("received")).toEqual(["Received", "success"]);
         expect(formatOrderStatus("canceled")).toEqual(["Canceled", "error"]);
         expect(formatOrderStatus("on_hold")).toEqual(["on hold", "default"]);
@@ -155,6 +156,9 @@ describe("OrderTest", () => {
 
         // the orders with a store are picked up at it, instead of
         // being sent and delivered as a parcel
+        expect(
+            orderFulfilment(mockOrder({ status: "ready", store: 1 }))
+        ).toEqual(["Ready for pickup", "info"]);
         expect(
             orderFulfilment(mockOrder({ status: "sent", store: 1 }))
         ).toEqual(["Ready for pickup", "info"]);
