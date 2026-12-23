@@ -66,6 +66,11 @@ OMNI_TIMEOUT = 600
 an order into Omni is considered stale (eg: as the process that
 held it was killed) and may be taken by another import """
 
+NOTIFY_TIMEOUT = 60
+""" The time (in seconds) after which the lock of a (once only)
+notification of an order is considered stale (eg: as the process
+that held it was killed) and may be taken by another one """
+
 
 class Order(bundle.Bundle):
     STATUS_S = dict(
@@ -159,6 +164,15 @@ class Order(bundle.Bundle):
         observations="""The list of notifications that have
         already been sent for the current order, this is used to
         prevent the same notification from being sent multiple times""",
+    )
+
+    notify_lock = appier.field(
+        type=float,
+        initial=0.0,
+        safe=True,
+        observations="""The time at which the running (once only)
+        notification of the order locked it (zero while none runs),
+        so that a single one of them runs at a time""",
     )
 
     discount_voucher = appier.field(
@@ -715,7 +729,7 @@ class Order(bundle.Bundle):
         self.verify_waiting_payment()
         self.mark_waiting_payment_s()
         if notify:
-            self.notify_once_s(name="order.created")
+            self._notify_created_s()
             self.notify_s()
 
     def pay_s(
@@ -741,7 +755,7 @@ class Order(bundle.Bundle):
         if confirmed:
             self.end_pay_s()
         if notify:
-            self.notify_once_s(name="order.created")
+            self._notify_created_s()
             self.notify_s()
         return result
 
@@ -1024,7 +1038,11 @@ class Order(bundle.Bundle):
         self.verify_base()
         self.verify_shippable()
         appier.verify(not self.store == None, message="No store is set for order")
-        appier.verify(self.status in ("paid", "invoiced"))
+
+        # accepts an order that is already ready while its event was not yet
+        # notified (eg: as it failed), so that the operation can be repeated
+        is_pending = self.status == "ready" and not "order.ready" in self.notifications
+        appier.verify(self.status in ("paid", "invoiced") or is_pending)
         appier.verify(self.paid == True)
         appier.verify(not self.date == None)
         appier.verify(
@@ -1120,6 +1138,10 @@ class Order(bundle.Bundle):
         for the order, so that events such as `order.created` reach the
         customer only once, even if the operation is repeated.
 
+        With MongoDB the order is locked while it's being notified, so
+        that from concurrent notifications (eg: the ones of the Review
+        bots of several instances of the app) a single one is sent.
+
         :type name: String
         :param name: The name of the event to be notified, defaults to
         the one of the current status of the order.
@@ -1131,7 +1153,18 @@ class Order(bundle.Bundle):
         name = name or "order.%s" % self.status
         if name in self.notifications:
             return False
-        self.notify_s(name=name, *args, **kwargs)
+        self._lock_field(
+            "notify_lock", NOTIFY_TIMEOUT, message="Order already being notified"
+        )
+        try:
+            # retrieves the notifications from the data source, as the instance
+            # may be stale, the event having been notified in the meantime
+            self.notifications = self.reload().notifications
+            if name in self.notifications:
+                return False
+            self.notify_s(name=name, *args, **kwargs)
+        finally:
+            self._unlock_field("notify_lock")
         return True
 
     @appier.operation(name="Mark Waiting Payment")
@@ -1623,6 +1656,18 @@ class Order(bundle.Bundle):
         if has_store_currency:
             return self.store.currency_code
         return self.shipping_currency
+
+    def _notify_created_s(self):
+        # notifies the creation of the order (only once), a failure in it (eg:
+        # a badly configured event) not keeping the event of the payment of the
+        # order, sent right after it, from being notified
+        try:
+            self.notify_once_s(name="order.created")
+        except Exception as exception:
+            self.logger.warning(
+                "Problem notifying creation of order %s - %s ..."
+                % (self.reference, exception)
+            )
 
     def _pay(self, payment_data, payment_function=None, strict=True):
         cls = self.__class__

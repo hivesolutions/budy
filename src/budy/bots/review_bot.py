@@ -57,13 +57,20 @@ class ReviewBot(base.Bot):
         # asks for an opinion on the orders received the provided number
         # of days ago (within the window, so that the orders received long
         # ago, or before the received date was recorded, are never asked),
-        # once per order, as the notification is recorded in the order
+        # once per order, as the notification is recorded in the order, the
+        # ones completed since then included, as they keep their received date
         limit = time.time() - self.days * 86400
-        orders = budy.Order.find_e(
-            status="received",
-            received_date={"$gt": limit - self.window, "$lte": limit},
-        )
-        for order in orders:
+        kwargs = dict(status={"$in": ["received", "completed"]})
+
+        # finds only the orders within the window and not yet asked, with
+        # MongoDB, as not every adapter supports such queries (eg: the tiny one)
+        if budy.Order._is_mongo():
+            kwargs.update(
+                received_date={"$gt": limit - self.window, "$lte": limit},
+                notifications={"$ne": "order.review"},
+            )
+
+        for order in budy.Order.find_e(**kwargs):
             # verifies the received date of the order again, as not every
             # adapter supports range queries (eg: the tiny one)
             if not order.received_date:

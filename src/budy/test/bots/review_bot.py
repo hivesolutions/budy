@@ -107,73 +107,70 @@ class ReviewBotTest(unittest.TestCase):
             order.mark_sent_s()
             if status == "received":
                 order.mark_received_s()
+            if status == "completed":
+                order.mark_completed_s()
             if not days == None:
                 order.received_date = int(time.time() - days * 86400)
                 order.save()
             return order
 
-        # replaces the retrieval of the orders with one that ignores the range
-        # of received dates, as the tiny adapter does not support ranges, so
-        # that the bot is the one filtering the orders by their dates
-        find_e = budy.Order.find_e
+        due = create_order(days=6)
+        recent = create_order(days=2)
+        old = create_order(days=30)
+        legacy = create_order(days=6)
+        legacy._set_fields(received_date=None)
+        sent = create_order(status="sent")
 
-        def find_range(*args, **kwargs):
-            kwargs.pop("received_date", None)
-            return find_e(*args, **kwargs)
+        # an order completed after its receipt keeps its received date, while
+        # one completed with no receipt has none
+        completed = create_order(days=6)
+        completed.mark_completed_s()
+        unreceived = create_order(status="completed")
 
-        budy.Order.find_e = staticmethod(find_range)
+        bot = budy.ReviewBot(owner=self.app)
+        bot.tick()
 
+        self.assertEqual(due.reload().notifications, [])
+
+        bot = budy.ReviewBot(owner=self.app, enabled=True)
+        bot.tick()
+
+        self.assertEqual(due.reload().notifications, ["order.review"])
+        self.assertEqual(recent.reload().notifications, [])
+        self.assertEqual(old.reload().notifications, [])
+        self.assertEqual(legacy.reload().notifications, [])
+        self.assertEqual(sent.reload().notifications, [])
+        self.assertEqual(completed.reload().notifications, ["order.review"])
+        self.assertEqual(completed.reload().status, "completed")
+        self.assertEqual(unreceived.reload().notifications, [])
+
+        bot.tick()
+
+        self.assertEqual(due.reload().notifications, ["order.review"])
+
+        bot = budy.ReviewBot(owner=self.app, enabled=True, days=1)
+        bot.tick()
+
+        self.assertEqual(due.reload().notifications, ["order.review"])
+        self.assertEqual(recent.reload().notifications, ["order.review"])
+        self.assertEqual(old.reload().notifications, [])
+
+        # verifies that an order that fails to be notified does not stop
+        # the others from being asked for their opinion
+        failing = create_order(days=6)
+        other = create_order(days=6)
+        notify_once_s = budy.Order.notify_once_s
+
+        def fail(order, *args, **kwargs):
+            if order.id == failing.id:
+                raise appier.OperationalError(message="Failure")
+            return notify_once_s(order, *args, **kwargs)
+
+        budy.Order.notify_once_s = fail
         try:
-            due = create_order(days=6)
-            recent = create_order(days=2)
-            old = create_order(days=30)
-            legacy = create_order(days=6)
-            legacy._set_fields(received_date=None)
-            sent = create_order(status="sent")
-
-            bot = budy.ReviewBot(owner=self.app)
             bot.tick()
-
-            self.assertEqual(due.reload().notifications, [])
-
-            bot = budy.ReviewBot(owner=self.app, enabled=True)
-            bot.tick()
-
-            self.assertEqual(due.reload().notifications, ["order.review"])
-            self.assertEqual(recent.reload().notifications, [])
-            self.assertEqual(old.reload().notifications, [])
-            self.assertEqual(legacy.reload().notifications, [])
-            self.assertEqual(sent.reload().notifications, [])
-
-            bot.tick()
-
-            self.assertEqual(due.reload().notifications, ["order.review"])
-
-            bot = budy.ReviewBot(owner=self.app, enabled=True, days=1)
-            bot.tick()
-
-            self.assertEqual(due.reload().notifications, ["order.review"])
-            self.assertEqual(recent.reload().notifications, ["order.review"])
-            self.assertEqual(old.reload().notifications, [])
-
-            # verifies that an order that fails to be notified does not stop
-            # the others from being asked for their opinion
-            failing = create_order(days=6)
-            other = create_order(days=6)
-            notify_once_s = budy.Order.notify_once_s
-
-            def fail(order, *args, **kwargs):
-                if order.id == failing.id:
-                    raise appier.OperationalError(message="Failure")
-                return notify_once_s(order, *args, **kwargs)
-
-            budy.Order.notify_once_s = fail
-            try:
-                bot.tick()
-            finally:
-                budy.Order.notify_once_s = notify_once_s
-
-            self.assertEqual(failing.reload().notifications, [])
-            self.assertEqual(other.reload().notifications, ["order.review"])
         finally:
-            del budy.Order.find_e
+            budy.Order.notify_once_s = notify_once_s
+
+        self.assertEqual(failing.reload().notifications, [])
+        self.assertEqual(other.reload().notifications, ["order.review"])
