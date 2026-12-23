@@ -468,6 +468,9 @@ class OmniBot(base.Bot):
         if images == None:
             images = self.sync_images(object_id)
         if images:
+            # reloads the product, as it may have changed while its images
+            # were being retrieved (eg: its stock, by the payment of an order)
+            product = product.reload()
             product.images = images
             product.save()
 
