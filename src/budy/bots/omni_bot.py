@@ -116,6 +116,7 @@ class OmniBot(base.Bot):
                 "number_records": self.records,
                 "filters[]": ["sellable:equals:2"],
             }
+            timestamp = time.time()
             merchandise = api.list_store_merchandise(store_id=self.store, **kwargs)
             if not merchandise:
                 break
@@ -128,38 +129,20 @@ class OmniBot(base.Bot):
                 is_valid = is_product or is_sub_product
                 if not is_valid:
                     continue
-                inventory_lines = api.list_inventory_lines(
-                    store_id=self.store,
-                    number_records=1,
-                    **{
-                        "filter_string": "",
-                        "filters[]": [
-                            "functional_unit:equals:%d" % self.store,
-                            "merchandise:equals:%d" % merchandise["object_id"],
-                        ],
-                    }
-                )
-                inventory_line = inventory_lines[0]
-                inventory_lines = api.list_inventory_lines(
-                    store_id=self.store,
-                    number_records=-1,
-                    **{
-                        "filter_string": "",
-                        "filters[]": [
-                            "functional_unit:not_equals:%d" % self.store,
-                            "merchandise:equals:%d" % merchandise["object_id"],
-                        ],
-                    }
+                inventory_line, inventory_lines = self.get_inventory_lines(
+                    merchandise["object_id"]
                 )
                 if is_product:
                     self.sync_product_safe(
                         merchandise,
+                        timestamp=timestamp,
                         inventory_line=inventory_line,
                         inventory_lines=inventory_lines,
                     )
                 else:
                     self.sync_sub_product_safe(
                         merchandise,
+                        timestamp=timestamp,
                         inventory_line=inventory_line,
                         inventory_lines=inventory_lines,
                     )
@@ -222,7 +205,20 @@ class OmniBot(base.Bot):
         self.logger.info("Fixing %d products in database ..." % len(products))
 
         for product in products:
-            product.fix_s()
+            # locks the product and reloads it right before its fix, as it may
+            # have changed since the start of the run (eg: synced by hand), so
+            # that it's not overwritten with its previous values, skipping it
+            # in case it's being synced by hand (that also fixes it)
+            try:
+                product._lock_omni()
+            except appier.OperationalError:
+                continue
+            try:
+                _product = product.reload(raise_e=False)
+                if _product:
+                    _product.fix_s()
+            finally:
+                product._unlock_omni()
 
     def fix_measurements_db(self):
         measurements = budy.Measurement.find()
@@ -230,7 +226,11 @@ class OmniBot(base.Bot):
         self.logger.info("Fixing %d measurements in database ..." % len(measurements))
 
         for measurement in measurements:
-            measurement.fix_s()
+            # reloads the measurement right before its fix, as it may have
+            # changed since the start of the run (eg: synced by hand)
+            measurement = measurement.reload(raise_e=False)
+            if measurement:
+                measurement.fix_s()
 
     def gc_measurements_db(self):
         measurements = budy.Measurement.find()
@@ -296,17 +296,103 @@ class OmniBot(base.Bot):
         for order in orders:
             self.import_order_safe(order, threshold=threshold)
 
-    def sync_product_safe(self, merchandise, *args, **kwargs):
+    def sync_product_single(self, product, measurements=True):
+        """
+        Syncs a single product from Omni, with the same data as the sync
+        of the complete catalogue, raising any problem found instead of
+        only logging it, as it's meant to be run by hand.
+
+        The product is locked while its sync runs, so that neither another
+        sync of it nor the one of the catalogue changes it, and the data is
+        retrieved from Omni before any change, so that the product remains
+        as it is in case its retrieval fails.
+
+        :type product: Product
+        :param product: The product to be synced, that must have been
+        previously imported from Omni.
+        :type measurements: bool
+        :param measurements: If the measurements (sizes) of the product
+        should also be synced.
+        """
+
+        api = self.get_api()
+
+        object_id = product.meta.get("object_id", None) if product.meta else None
+        appier.verify(object_id, message="Product not imported from Omni", code=400)
+
+        product._lock_omni()
         try:
+            timestamp = time.time()
+
+            # verifies that the product is still the one with the same code
+            # in Omni, as another product would be created/updated otherwise
+            entity = api.get_product(object_id)
+            appier.verify(
+                entity["company_product_code"] == product.product_id,
+                message="Product code changed in Omni",
+                code=409,
+            )
+            item = self.get_store_merchandise(entity)
+
+            sub_items = []
+            for measurement in product.measurements if measurements else []:
+                object_id = (measurement.meta or dict()).get("object_id", None)
+                if not object_id:
+                    continue
+                sub_product = api.get_sub_product(object_id)
+                sub_item = self.get_store_merchandise(sub_product)
+                sub_items.append((sub_product, sub_item))
+
+            # syncs the product before its measurements, as they use some of
+            # its values (eg: the discount), fixing it at the end so that its
+            # stock and prices are the ones of the synced measurements
+            merchandise, inventory_line, inventory_lines = item
+            self.sync_product(
+                merchandise,
+                inventory_line=inventory_line,
+                inventory_lines=inventory_lines,
+            )
+            for sub_product, sub_item in sub_items:
+                merchandise, inventory_line, inventory_lines = sub_item
+                self.sync_sub_product(
+                    merchandise,
+                    inventory_line=inventory_line,
+                    inventory_lines=inventory_lines,
+                    sub_product=sub_product,
+                )
+            if sub_items:
+                product.reload().fix_s()
+
+            product._set_fields(omni_sync=timestamp)
+        finally:
+            product._unlock_omni()
+
+    def sync_product_safe(self, merchandise, timestamp=None, *args, **kwargs):
+        product = None
+        try:
+            product = self.lock_product(
+                merchandise["company_product_code"], timestamp=timestamp
+            )
             self.sync_product(merchandise, *args, **kwargs)
         except Exception as exception:
             object_id = merchandise["object_id"]
+
+            # skips the product in case it's being synced by hand or it was
+            # synced by hand after the retrieval of the merchandise, to be
+            # synced again in the next run
+            if getattr(exception, "code", None) == 409:
+                self.logger.info("Skipping product %d, synced by hand ..." % object_id)
+                return
+
             self.logger.warn(
                 "Problem syncing product %d - %s ..." % (object_id, exception)
             )
             lines = traceback.format_exc().splitlines()
             for line in lines:
                 self.logger.info(line)
+        finally:
+            if product:
+                product._unlock_omni()
 
     def sync_product(
         self, merchandise, inventory_line=None, inventory_lines=None, force=False
@@ -329,7 +415,11 @@ class OmniBot(base.Bot):
             force=force,
         )
         product.save()
-        product.images = []
+
+        # creates the list that is going to store the images of the product,
+        # set in it only once all of them are ready, so that a failure in one
+        # of them never leaves the product with only some of its images
+        images = []
 
         # retrieves the media information associated with the
         # current merchandise to be able to sync it by either
@@ -375,30 +465,58 @@ class OmniBot(base.Bot):
                 if not resized:
                     resized = _media.thumbnail_s(width=size, suffix=suffix)
                     resized.save()
-                product.images.append(resized)
+                images.append(resized)
 
-            product.images.append(_media)
+            images.append(_media)
+
+        if images:
+            product.images = images
             product.save()
 
-    def sync_sub_product_safe(self, merchandise, *args, **kwargs):
+    def sync_sub_product_safe(self, merchandise, timestamp=None, *args, **kwargs):
+        product = None
         try:
-            self.sync_sub_product(merchandise, *args, **kwargs)
+            # locks the (parent) product of the sub product, as the sync of
+            # a product by hand also syncs its sub products
+            sub_product = self.get_api().get_sub_product(merchandise["object_id"])
+            product = self.lock_product(
+                sub_product["product"]["company_product_code"], timestamp=timestamp
+            )
+            self.sync_sub_product(merchandise, sub_product=sub_product, *args, **kwargs)
         except Exception as exception:
             object_id = merchandise["object_id"]
+
+            # skips the sub product in case its product is being synced by
+            # hand or it was synced by hand after the retrieval of the
+            # merchandise, to be synced again in the next run
+            if getattr(exception, "code", None) == 409:
+                self.logger.info(
+                    "Skipping sub product %d, synced by hand ..." % object_id
+                )
+                return
+
             self.logger.warn(
                 "Problem syncing sub product %d - %s ..." % (object_id, exception)
             )
             lines = traceback.format_exc().splitlines()
             for line in lines:
                 self.logger.info(line)
+        finally:
+            if product:
+                product._unlock_omni()
 
     def sync_sub_product(
-        self, merchandise, inventory_line=None, inventory_lines=None, force=False
+        self,
+        merchandise,
+        inventory_line=None,
+        inventory_lines=None,
+        force=False,
+        sub_product=None,
     ):
         api = self.get_api()
 
         object_id = merchandise["object_id"]
-        sub_product = api.get_sub_product(object_id)
+        sub_product = sub_product or api.get_sub_product(object_id)
 
         product = sub_product["product"]
 
@@ -487,6 +605,101 @@ class OmniBot(base.Bot):
         import omni
 
         return omni.OmniError
+
+    def get_store_merchandise(self, entity):
+        """
+        Retrieves the merchandise of the provided product or sub product
+        as listed by the store of the bot, with its stock and prices, and
+        the inventory lines associated with it.
+
+        In case the store doesn't list it (or there's no store set) the
+        provided entity is used with no stock and prices, so that the ones
+        already stored are kept, instead of being set to zero.
+
+        :type entity: Dictionary
+        :param entity: The product or sub product, as returned by Omni.
+        :rtype: Tuple
+        :return: The merchandise, its inventory line in the store and the
+        ones of the other stores (both unset if the store doesn't list it).
+        """
+
+        api = self.get_api()
+        object_id = entity["object_id"]
+
+        merchandise = (
+            api.list_store_merchandise(
+                store_id=self.store,
+                **{"filters[]": ["object_id:equals:%d" % object_id]}
+            )
+            if self.store
+            else []
+        )
+        if merchandise:
+            inventory_line, inventory_lines = self.get_inventory_lines(object_id)
+            return merchandise[0], inventory_line, inventory_lines
+
+        merchandise = dict(entity)
+        merchandise.pop("stock_on_hand", None)
+        merchandise.pop("retail_price", None)
+        merchandise.pop("price", None)
+        return merchandise, None, None
+
+    def get_inventory_lines(self, object_id):
+        # retrieves the inventory line of the merchandise in the store of
+        # the bot and then the ones of the merchandise in the other stores
+        api = self.get_api()
+        inventory_lines = api.list_inventory_lines(
+            store_id=self.store,
+            number_records=1,
+            **{
+                "filter_string": "",
+                "filters[]": [
+                    "functional_unit:equals:%d" % self.store,
+                    "merchandise:equals:%d" % object_id,
+                ],
+            }
+        )
+        inventory_line = inventory_lines[0]
+        inventory_lines = api.list_inventory_lines(
+            store_id=self.store,
+            number_records=-1,
+            **{
+                "filter_string": "",
+                "filters[]": [
+                    "functional_unit:not_equals:%d" % self.store,
+                    "merchandise:equals:%d" % object_id,
+                ],
+            }
+        )
+        return inventory_line, inventory_lines
+
+    def lock_product(self, product_id, timestamp=None):
+        """
+        Locks a product for its sync as part of the one of the complete
+        catalogue, refusing it (with a 409 error) while the product is
+        synced by hand, or in case it was synced by hand after the provided
+        time, as the data to be synced is then older than the current one.
+
+        :type product_id: String
+        :param product_id: The identifier (code) of the product to lock.
+        :type timestamp: float
+        :param timestamp: The time at which the data to be synced started
+        to be retrieved from Omni.
+        :rtype: Product
+        :return: The locked product, to be unlocked at the end of the sync,
+        or an invalid value in case there's no such product yet.
+        """
+
+        product = budy.Product.get(product_id=product_id, rules=False, raise_e=False)
+        if not product:
+            return None
+        omni_sync = getattr(product, "omni_sync", None) or 0.0
+        if timestamp and omni_sync >= timestamp:
+            raise appier.OperationalError(
+                message="Product synced by hand in the meantime", code=409
+            )
+        product._lock_omni()
+        return product
 
     def get_threshold(self):
         api = self.get_api()
